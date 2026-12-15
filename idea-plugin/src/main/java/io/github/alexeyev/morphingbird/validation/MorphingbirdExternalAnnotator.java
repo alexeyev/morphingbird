@@ -42,7 +42,8 @@ public final class MorphingbirdExternalAnnotator
     /** Produced off the EDT: the compiler result. */
     public static final class Diags {
         final CompilerRunner.Result result;
-        Diags(CompilerRunner.Result result) { this.result = result; }
+        final String text;
+        Diags(CompilerRunner.Result result, String text) { this.result = result; this.text = text; }
     }
 
     @Override
@@ -66,8 +67,9 @@ public final class MorphingbirdExternalAnnotator
         if (info == null) return null;
         // The slow part — runs off the EDT by contract.
         CompilerRunner.Result r =
-                CompilerRunner.compile(info.kind, info.fileName, info.text, null);
-        return new Diags(r);
+                CompilerRunner.compile(info.kind, info.fileName, info.text, null,
+                        com.intellij.openapi.progress.ProgressManager::checkCanceled);
+        return new Diags(r, info.text);
     }
 
     @Override
@@ -77,19 +79,18 @@ public final class MorphingbirdExternalAnnotator
         VirtualFile vf = file.getVirtualFile();
         if (vf == null) return;
         Document doc = FileDocumentManager.getInstance().getDocument(vf);
-        if (doc == null) return;
+        if (doc == null || !annotationResult.text.contentEquals(doc.getImmutableCharSequence())) return;
         int maxLine = doc.getLineCount();
 
         for (CompilerRunner.Diag d : annotationResult.result.diagnostics) {
             TextRange range = rangeFor(doc, d, maxLine);
-            if (range == null) continue;
             HighlightSeverity sev =
                     d.severity == CompilerRunner.Diag.Severity.WARNING
                             ? HighlightSeverity.WARNING : HighlightSeverity.ERROR;
-            holder.newAnnotation(sev,
-                            annotationResult.result.toolName + ": " + d.message)
-                    .range(range)
-                    .create();
+            var alert = holder.newAnnotation(sev,
+                            annotationResult.result.toolName + ": " + d.message);
+            if (range == null || range.isEmpty()) alert.fileLevel().create();
+            else alert.range(range).create();
         }
     }
 
@@ -97,7 +98,7 @@ public final class MorphingbirdExternalAnnotator
     private static @Nullable TextRange rangeFor(Document doc, CompilerRunner.Diag d,
                                                 int maxLine) {
         if (d.line <= 0 || d.line > maxLine) {
-            return null;  // unknown position: skip rather than mis-place
+            return null;  // file-level diagnostic
         }
         int lineIdx = d.line - 1;
         int lineStart = doc.getLineStartOffset(lineIdx);

@@ -1,0 +1,7 @@
+LEXICON Root
+Alpha ;
+LEXICON Loop
+Alpha ;
+# ;
+LEXICON Alpha
+a:a Loop ;

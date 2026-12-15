@@ -1,104 +1,163 @@
 package io.github.alexeyev.morphingbird.index;
 
+import com.intellij.openapi.Disposable;
 import com.intellij.openapi.components.Service;
 import com.intellij.openapi.diagnostic.Logger;
-import com.intellij.openapi.fileTypes.FileType;
+import com.intellij.openapi.editor.EditorFactory;
+import com.intellij.openapi.editor.event.DocumentEvent;
+import com.intellij.openapi.editor.event.DocumentListener;
+import com.intellij.openapi.fileEditor.FileDocumentManager;
+import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.project.Project;
 import com.intellij.openapi.roots.ProjectFileIndex;
-import com.intellij.openapi.vfs.VirtualFile;
-import com.intellij.psi.PsiManager;
-import com.intellij.psi.util.CachedValue;
-import com.intellij.psi.util.CachedValueProvider;
-import com.intellij.psi.util.CachedValuesManager;
-import com.intellij.psi.util.PsiModificationTracker;
-import io.github.alexeyev.morphingbird.core.Cg3Model;
-import io.github.alexeyev.morphingbird.core.DixModel;
-import io.github.alexeyev.morphingbird.core.LexcParser;
-import io.github.alexeyev.morphingbird.core.SymbolIndex;
-import io.github.alexeyev.morphingbird.core.TwolModel;
-import io.github.alexeyev.morphingbird.core.LexdModel;
-import io.github.alexeyev.morphingbird.core.UdxModel;
+import com.intellij.openapi.roots.ProjectRootModificationTracker;
+import com.intellij.openapi.util.SimpleModificationTracker;
+import com.intellij.openapi.vfs.*;
+import com.intellij.openapi.vfs.newvfs.BulkFileListener;
+import com.intellij.openapi.vfs.newvfs.events.VFileEvent;
+import com.intellij.psi.util.*;
+import io.github.alexeyev.morphingbird.core.*;
+import org.jetbrains.annotations.NotNull;
 
-import java.nio.charset.StandardCharsets;
+import java.io.IOException;
+import java.util.*;
+import java.util.concurrent.ConcurrentHashMap;
 
-/**
- * A project-level service that builds and caches the cross-file
- * {@link SymbolIndex} for all apertium source files in the project.
- *
- * <p>Following the plan's deliberate v1 decision (and Refalcon's measured
- * approach): no stub index yet — the whole project's apertium files are walked
- * once and the result cached, invalidated on any PSI change via
- * {@link PsiModificationTracker}. At the scale of a single language repo this is
- * effectively instant (the core builds the kir graph in ~250 ms); a
- * {@code StubIndex} is the documented next step for many-thousand-file scale.</p>
- */
+/** Document offsets throughout. Access under an IDE read or write action. */
 @Service(Service.Level.PROJECT)
-public final class MorphingbirdIndexService {
-
+public final class MorphingbirdIndexService implements Disposable {
     private static final Logger LOG = Logger.getInstance(MorphingbirdIndexService.class);
-
+    private static final Set<String> TYPES = Set.of("lexc", "twol", "twoc", "rlx",
+            "dix", "lsx", "metadix", "lexd", "udx");
     private final Project project;
-    private final CachedValue<SymbolIndex> cache;
+    private final Map<VirtualFile, Part> parts = new ConcurrentHashMap<>();
+    private final CachedValue<Catalog> catalog;
+    private final SimpleModificationTracker changed = new SimpleModificationTracker();
+    private final CachedValue<Map<String, Snapshot>> graphs;
+    private record Part(String path, long stamp, SymbolIndex symbols) {}
+    private record Catalog(Map<VirtualFile, String> scopes, Map<String, List<VirtualFile>> files) {}
+    private record Snapshot(SymbolIndex index, boolean complete) {}
 
     public MorphingbirdIndexService(Project project) {
         this.project = project;
-        this.cache = CachedValuesManager.getManager(project).createCachedValue(
-                new CachedValueProvider<>() {
-                    @Override
-                    public Result<SymbolIndex> compute() {
-                        SymbolIndex idx = buildIndex();
-                        // Rebuild whenever any PSI changes anywhere in the project.
-                        return Result.create(idx,
-                                PsiModificationTracker.MODIFICATION_COUNT);
-                    }
-                }, false);
+        var manager = CachedValuesManager.getManager(project);
+        var roots = ProjectRootModificationTracker.getInstance(project);
+        var structure = VirtualFileManager.VFS_STRUCTURE_MODIFICATIONS;
+        catalog = manager.createCachedValue(() ->
+                CachedValueProvider.Result.create(discover(), roots, structure), false);
+        graphs = manager.createCachedValue(() ->
+                CachedValueProvider.Result.create(new ConcurrentHashMap<>(), roots, structure, changed), false);
+
+        EditorFactory.getInstance().getEventMulticaster().addDocumentListener(new DocumentListener() {
+            @Override public void documentChanged(@NotNull DocumentEvent e) {
+                invalidate(FileDocumentManager.getInstance().getFile(e.getDocument()));
+            }
+        }, this);
+        project.getMessageBus().connect(this).subscribe(VirtualFileManager.VFS_CHANGES, new BulkFileListener() {
+            @Override public void after(@NotNull List<? extends @NotNull VFileEvent> events) {
+                for (var e : events) invalidate(e.getFile());
+            }
+        });
+    }
+
+    private void invalidate(VirtualFile file) {
+        if (file != null && parts.remove(file) != null) changed.incModificationCount();
+    }
+
+    private static boolean buildFile(VirtualFile file) {
+        return file.getName().equals("Makefile.am") || (file.getName().equals("Makefile")
+                && file.getParent().findChild("Makefile.am") == null);
+    }
+
+    private Catalog discover() {
+        Map<VirtualFile, String> scopes = new HashMap<>();
+        Map<String, List<VirtualFile>> files = new TreeMap<>();
+        ProjectFileIndex index = ProjectFileIndex.getInstance(project);
+        index.iterateContent(file -> {
+            ProgressManager.checkCanceled();
+            if (file.isDirectory() || (!buildFile(file)
+                    && (file.getExtension() == null || !TYPES.contains(file.getExtension())))) return true;
+            VirtualFile root = index.getContentRootForFile(file);
+            if (root == null) return true;
+            VirtualFile dir = file.getParent();
+            while (dir != null && !dir.equals(root)) {
+                if (dir.findChild("modes.xml") != null || dir.findChild("Makefile.am") != null
+                        || dir.findChild("Makefile") != null) break;
+                dir = dir.getParent();
+            }
+            String scope = (dir == null ? root : dir).getPath();
+            scopes.put(file, scope);
+            files.computeIfAbsent(scope, k -> new ArrayList<>()).add(file);
+            return true;
+        });
+        files.values().forEach(list -> list.sort(Comparator.comparing(VirtualFile::getPath)));
+        parts.keySet().retainAll(scopes.keySet());
+        return new Catalog(scopes, files);
+    }
+
+    private Part read(VirtualFile file) {
+        var documents = FileDocumentManager.getInstance();
+        var doc = documents.getCachedDocument(file);
+        long stamp = doc == null ? file.getModificationStamp() : doc.getModificationStamp();
+        String id = file.getPath();
+        var cached = parts.get(file);
+        if (cached != null && cached.stamp == stamp && cached.path.equals(id)) return cached;
+        String text;
+        try {
+            if (doc != null && documents.isPartialPreviewOfALargeFile(doc)) return null;
+            // VfsUtilCore decodes the file with the platform charset and normalizes CRLF.
+            text = doc == null ? VfsUtilCore.loadText(file) : doc.getImmutableCharSequence().toString();
+        } catch (IOException e) {
+            LOG.warn("Could not read " + id, e);
+            return null;
+        }
+        var index = new SymbolIndex();
+        if (buildFile(file)) index.addMakefile(file.getParent().getPath(), text);
+        else switch (Objects.toString(file.getExtension(), "")) {
+            case "lexc" -> index.addLexc(id, LexcParser.parse(text));
+            case "twol", "twoc" -> index.addTwol(id, TwolModel.parse(text));
+            case "rlx" -> index.addCg3(id, Cg3Model.parse(text));
+            case "lexd" -> index.addLexd(id, LexdModel.parse(text));
+            case "udx" -> index.addUdx(id, UdxModel.parse(text));
+            case "dix", "lsx", "metadix" -> index.addDix(id, DixModel.parse(text));
+        }
+        var result = new Part(id, stamp, index);
+        parts.put(file, result);
+        return result;
+    }
+
+    private Snapshot snapshot(VirtualFile source) {
+        Catalog c = catalog.getValue();
+        String scope = source == null ? "" : c.scopes.get(source);
+        if (scope == null) return new Snapshot(new SymbolIndex(), false);
+        return graphs.getValue().computeIfAbsent(scope, key -> {
+            List<SymbolIndex> contributions = new ArrayList<>();
+            boolean complete = true;
+            for (var entry : c.files.entrySet()) {
+                if (!key.isEmpty() && !key.equals(entry.getKey())) continue;
+                for (var vf : entry.getValue()) {
+                    ProgressManager.checkCanceled();
+                    var p = read(vf);
+                    if (p == null) complete = false;
+                    else contributions.add(p.symbols);
+                }
+            }
+            return new Snapshot(SymbolIndex.join(contributions), complete);
+        });
     }
 
     public static MorphingbirdIndexService getInstance(Project project) {
         return project.getService(MorphingbirdIndexService.class);
     }
 
-    /** The current (cached) cross-file symbol index. */
-    public SymbolIndex getIndex() {
-        return cache.getValue();
+    /** Global symbol picker and project reports only. */
+    public SymbolIndex getIndex() { return snapshot(null).index; }
+    public SymbolIndex getIndex(VirtualFile file) { return snapshot(file).index; }
+
+    public boolean currentAndComplete(VirtualFile file, SymbolIndex expected) {
+        Snapshot s = snapshot(file);
+        return s.complete && s.index == expected;
     }
 
-    private SymbolIndex buildIndex() {
-        SymbolIndex idx = new SymbolIndex();
-        ProjectFileIndex fileIndex = ProjectFileIndex.getInstance(project);
-
-        fileIndex.iterateContent(vf -> {
-            if (vf.isDirectory()) return true;
-            try {
-                String name = vf.getName();
-                String id = vf.getPath();
-                if (name.endsWith(".lexc")) {
-                    idx.addLexc(id, LexcParser.parse(text(vf)));
-                } else if (name.endsWith(".twol") || name.endsWith(".twoc")) {
-                    idx.addTwol(id, TwolModel.parse(text(vf)));
-                } else if (name.endsWith(".rlx")) {
-                    idx.addCg3(id, Cg3Model.parse(text(vf)));
-                } else if (name.endsWith(".dix") || name.endsWith(".lsx")
-                        || name.endsWith(".metadix")) {
-                    idx.addDix(id, DixModel.parse(text(vf)));
-                } else if (name.endsWith(".lexd")) {
-                    idx.addLexd(id, LexdModel.parse(text(vf)));
-                } else if (name.endsWith(".udx")) {
-                    idx.addUdx(id, UdxModel.parse(text(vf)));
-                }
-            } catch (Exception e) {
-                LOG.warn("Failed to index " + vf.getPath(), e);
-            }
-            return true;
-        });
-        return idx;
-    }
-
-    private static String text(VirtualFile vf) {
-        try {
-            return new String(vf.contentsToByteArray(), StandardCharsets.UTF_8);
-        } catch (Exception e) {
-            return "";
-        }
-    }
+    @Override public void dispose() { parts.clear(); }
 }

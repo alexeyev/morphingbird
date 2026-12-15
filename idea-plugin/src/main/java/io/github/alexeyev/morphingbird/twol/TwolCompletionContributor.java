@@ -33,7 +33,7 @@ public final class TwolCompletionContributor extends CompletionContributor {
                                                   @NotNull CompletionResultSet result) {
                         var project = params.getPosition().getProject();
                         SymbolIndex index =
-                                MorphingbirdIndexService.getInstance(project).getIndex();
+                                MorphingbirdIndexService.getInstance(project).getIndex(params.getOriginalFile().getVirtualFile());
                         if (index == null) return;
 
                         // Archiphonemes — presented with twol/lexc % escapes.

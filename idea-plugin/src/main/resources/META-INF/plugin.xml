@@ -23,14 +23,15 @@
         clickable compiler errors, a "Show Build Pipeline" view (a Mermaid
         diagram and plain-language tips reconstructed from modes.xml and the
         Makefile, with test-suite awareness), an "apertium-regtest" runner, and
-        an "Analyze Tagger Model" report that decodes a <b>.prob</b> tagger file
-        without running apertium-tagger.<br/><br/>
+        an "Analyze Tagger Model" report comparing candidate strings from a <b>.prob</b> file with source declarations.<br/><br/>
         Source and issues:
         <a href="https://github.com/alexeyev/morphingbird">github.com/alexeyev/morphingbird</a>
     ]]></description>
 
     <change-notes><![CDATA[
-        <b>0.1.2</b> — a typo in plugin.xml format that ruined everything, fixed.
+        <b>0.2.0</b> — Safer, scoped rename and tag insertion, cross-format usage search,
+        TWOL rule navigation, CG3 and UDX diagnostics, incremental indexing, compiler error handling,
+        and an HFST lookup dialog with pinned comparisons and source traces.
     ]]></change-notes>
 
     <!-- Bundled XML support gives the lttoolbox .dix/.lsx schema-driven half. -->
@@ -78,6 +79,18 @@
             implementationClass="io.github.alexeyev.morphingbird.lexc.LexcCompletionContributor"/>
         <annotator
             language="MorphingbirdLexc"
+            implementationClass="io.github.alexeyev.morphingbird.validation.MorphingbirdValidationAnnotator"/>
+        <annotator
+            language="MorphingbirdCg3"
+            implementationClass="io.github.alexeyev.morphingbird.validation.MorphingbirdValidationAnnotator"/>
+        <annotator
+            language="MorphingbirdUdx"
+            implementationClass="io.github.alexeyev.morphingbird.validation.MorphingbirdValidationAnnotator"/>
+        <annotator
+            language="MorphingbirdLexd"
+            implementationClass="io.github.alexeyev.morphingbird.validation.MorphingbirdValidationAnnotator"/>
+        <annotator
+            language="MorphingbirdTwol"
             implementationClass="io.github.alexeyev.morphingbird.validation.MorphingbirdValidationAnnotator"/>
         <externalAnnotator
             language="MorphingbirdLexc"
@@ -207,12 +220,16 @@
             implementationClass="io.github.alexeyev.morphingbird.nav.MorphingbirdDocumentationProvider"/>
 
         <!-- ===== references (enable Find Usages / Rename / highlighting) ===== -->
-        <psi.referenceContributor
-            language="MorphingbirdLexc"
-            implementation="io.github.alexeyev.morphingbird.refs.MorphingbirdReferenceContributor"/>
+        <referencesSearch implementation="io.github.alexeyev.morphingbird.refs.MorphingbirdReferencesSearch"/>
         <lang.findUsagesProvider
             language="MorphingbirdLexc"
             implementationClass="io.github.alexeyev.morphingbird.refs.MorphingbirdFindUsagesProvider"/>
+        <lang.findUsagesProvider
+            language="MorphingbirdUdx"
+            implementationClass="io.github.alexeyev.morphingbird.refs.AdditionalFindUsagesProvider"/>
+        <lang.findUsagesProvider
+            language="MorphingbirdLexd"
+            implementationClass="io.github.alexeyev.morphingbird.refs.AdditionalFindUsagesProvider"/>
         <lang.findUsagesProvider
             language="MorphingbirdTwol"
             implementationClass="io.github.alexeyev.morphingbird.refs.TwolFindUsagesProvider"/>
@@ -220,9 +237,6 @@
             language="MorphingbirdCg3"
             implementationClass="io.github.alexeyev.morphingbird.refs.Cg3FindUsagesProvider"/>
 
-        <!-- ===== project services ===== -->
-        <projectService
-            serviceImplementation="io.github.alexeyev.morphingbird.index.MorphingbirdIndexService"/>
 
         <!-- ===== run configuration ===== -->
         <configurationType
@@ -235,10 +249,16 @@
     </extensions>
 
     <actions>
+        <action id="Morphingbird.Lookup"
+                class="io.github.alexeyev.morphingbird.run.MorphologyLookupAction"
+                text="Morphingbird — Analyze and Compare..."
+                description="Analyze and generate forms with HFST, compare pinned outputs and trace a reading">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
         <action id="Morphingbird.RenameLexicon"
                 class="io.github.alexeyev.morphingbird.refs.MorphingbirdRenameLexiconAction"
                 text="Rename Apertium Lexicon..."
-                description="Rename a LEXICON and all continuation references across the project">
+                description="Rename a LEXICON and the continuation references that resolve to it">
             <add-to-group group-id="RefactoringMenu" anchor="last"/>
             <add-to-group group-id="EditorPopupMenu" anchor="last"/>
         </action>
@@ -257,7 +277,7 @@
         <action id="Morphingbird.AnalyzeProb"
                 class="io.github.alexeyev.morphingbird.run.AnalyzeProbAction"
                 text="Analyze Tagger Model (.prob)"
-                description="Decode an Apertium .prob tagger model and show a report (tagset, training status, morphology cross-check) without running apertium-tagger">
+                description="Inspect the template fingerprint and candidate tag strings in a .prob file">
             <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
             <add-to-group group-id="EditorPopupMenu" anchor="last"/>
         </action>

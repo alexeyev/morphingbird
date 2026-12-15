@@ -3,8 +3,6 @@ package io.github.alexeyev.morphingbird.validation;
 import com.intellij.lang.annotation.AnnotationHolder;
 import com.intellij.lang.annotation.Annotator;
 import com.intellij.lang.annotation.HighlightSeverity;
-import com.intellij.openapi.editor.Document;
-import com.intellij.openapi.fileEditor.FileDocumentManager;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.PsiElement;
@@ -35,10 +33,9 @@ public final class MorphingbirdValidationAnnotator implements Annotator {
         if (vf == null) return;
         String fileId = vf.getPath();
 
-        SymbolIndex index = MorphingbirdIndexService.getInstance(file.getProject()).getIndex();
+        SymbolIndex index = MorphingbirdIndexService.getInstance(file.getProject()).getIndex(vf);
         if (index == null) return;
 
-        Document doc = FileDocumentManager.getInstance().getDocument(vf);
         int max = file.getTextLength();
 
         for (SymbolIndex.Diagnostic d : index.validate()) {

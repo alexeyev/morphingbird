@@ -76,7 +76,7 @@ public final class TwolLexer extends LexerBase {
                 if (d == '%' && at(p + 1) == '}') { p += 2; break; }
                 if (d == '}') { p++; break; }
                 if (d == '\n') break;
-                if (d == '%') p += 2; else p++;
+                if (d == '%' && p + 1 < end) p += 2; else p++;
             }
             tokType = TwolTokenTypes.ARCHIPHONEME; tokEnd = p; pos = p; return;
         }

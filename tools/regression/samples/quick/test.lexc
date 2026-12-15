@@ -1,0 +1,4 @@
+Multichar_Symbols
+%<nom%> ! keep this comment
+LEXICON Root
+x%<acc%>:x # ;

@@ -47,6 +47,9 @@ public final class DixReferenceContributor extends PsiReferenceContributor {
                         if (!(element instanceof XmlAttributeValue)) {
                             return PsiReference.EMPTY_ARRAY;
                         }
+                        String filename = element.getContainingFile().getName();
+                        if (!filename.endsWith(".dix") && !filename.endsWith(".lsx")
+                                && !filename.endsWith(".metadix")) return PsiReference.EMPTY_ARRAY;
                         XmlAttributeValue value = (XmlAttributeValue) element;
                         String name = value.getValue();
                         if (name == null || name.isEmpty()) return PsiReference.EMPTY_ARRAY;

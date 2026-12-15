@@ -1,6 +1,8 @@
 package io.github.alexeyev.morphingbird.lexc;
 
 import com.intellij.psi.tree.IElementType;
+import io.github.alexeyev.morphingbird.refs.SymbolTokenType;
+import io.github.alexeyev.morphingbird.refs.MorphingbirdSymbolReference.Kind;
 import io.github.alexeyev.morphingbird.core.LexcToken;
 import org.jetbrains.annotations.NonNls;
 import org.jetbrains.annotations.NotNull;
@@ -28,9 +30,9 @@ public final class LexcTokenTypes {
     public static final IElementType KW_MULTICHAR  = new LexcTokenType("KW_MULTICHAR");
     public static final IElementType KW_LEXICON    = new LexcTokenType("KW_LEXICON");
     public static final IElementType KW_DEFINITIONS= new LexcTokenType("KW_DEFINITIONS");
-    public static final IElementType TAG           = new LexcTokenType("TAG");
-    public static final IElementType ARCHIPHONEME  = new LexcTokenType("ARCHIPHONEME");
-    public static final IElementType IDENTIFIER    = new LexcTokenType("IDENTIFIER");
+    public static final IElementType TAG           = new SymbolTokenType("TAG", LexcLanguage.INSTANCE, Kind.TAG);
+    public static final IElementType ARCHIPHONEME  = new SymbolTokenType("ARCHIPHONEME", LexcLanguage.INSTANCE, Kind.ARCHIPHONEME);
+    public static final IElementType IDENTIFIER    = new SymbolTokenType("IDENTIFIER", LexcLanguage.INSTANCE, Kind.CONTINUATION);
     public static final IElementType COLON         = new LexcTokenType("COLON");
     public static final IElementType SEMICOLON     = new LexcTokenType("SEMICOLON");
     public static final IElementType STRING        = new LexcTokenType("STRING");

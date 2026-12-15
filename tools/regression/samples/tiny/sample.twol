@@ -1,0 +1,5 @@
+Alphabet
+%{G%}:г ;
+Rules
+"A rule"
+%{G%}:г <=> _ ;

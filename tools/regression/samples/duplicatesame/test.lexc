@@ -1,0 +1,6 @@
+LEXICON Root
+cat:cat Noun ;
+LEXICON Noun
+n:n # ;
+LEXICON Noun
+m:m # ;

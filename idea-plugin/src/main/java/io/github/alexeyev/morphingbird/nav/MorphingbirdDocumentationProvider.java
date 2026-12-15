@@ -35,8 +35,11 @@ public final class MorphingbirdDocumentationProvider extends AbstractDocumentati
         String text = element.getText();
         if (text == null || text.isEmpty()) return null;
 
+        if (element.getContainingFile() == null) return null;
+        var source = element.getContainingFile().getVirtualFile();
+        if (source == null) return null;
         SymbolIndex index =
-                MorphingbirdIndexService.getInstance(element.getProject()).getIndex();
+                MorphingbirdIndexService.getInstance(element.getProject()).getIndex(source);
 
         // --- Tags (lexc/twol/cg3/udx/lexd) ---
         if (isTag(type)) {
@@ -50,7 +53,7 @@ public final class MorphingbirdDocumentationProvider extends AbstractDocumentati
         }
         // --- Continuation class / set / lexicon name ---
         if (isName(type)) {
-            return nameDoc(text.trim(), index);
+            return nameDoc(text.trim(), index, source.getPath());
         }
         return null;
     }
@@ -87,35 +90,30 @@ public final class MorphingbirdDocumentationProvider extends AbstractDocumentati
         sb.append("<b>").append(escape(canonical)).append("</b> &mdash; "
                 + "<i>archiphoneme</i> (morphophonological variable)<br/>");
         if (index != null) {
-            int res = index.archiphonemeResolutions(canonical).size();
+            int res = index.ruleCenters(canonical).size();
             int uses = index.archiphonemeUsages(canonical).size();
             sb.append("<br/>Used ").append(uses)
                     .append(uses == 1 ? " time" : " times").append(", ");
-            if (res > 0) {
-                sb.append("resolved by ").append(res)
-                        .append(res == 1 ? " twol rule." : " twol rules.");
-            } else {
-                sb.append("<span style=\"color:#C0392B\">not resolved by any twol "
-                        + "rule (may leak to the surface).</span>");
-            }
+            sb.append("found in ").append(res).append(" TWOL rule centre(s) and ")
+                    .append(index.alphabetPairs(canonical).size()).append(" alphabet pair(s).");
         }
         return sb.toString();
     }
 
-    private static String nameDoc(String name, SymbolIndex index) {
+    private static String nameDoc(String name, SymbolIndex index, String path) {
         StringBuilder sb = new StringBuilder();
         sb.append("<b>").append(escape(name)).append("</b>");
         if (index == null) return sb.toString();
 
-        SymbolIndex.Loc lex = index.lexiconDefinition(name);
+        SymbolIndex.Loc lex = index.lexiconDefinition(name, path);
         if (lex != null) {
             sb.append(" &mdash; <i>LEXICON</i><br/><br/>Defined in ")
                     .append(escape(shortFile(lex.file)))
                     .append(". Used as a continuation ")
-                    .append(index.lexiconUsages(name).size()).append(" times.");
+                    .append(index.lexiconUsages(name, lex).size()).append(" times.");
             return sb.toString();
         }
-        SymbolIndex.Loc named = index.namedDefinition(name);
+        SymbolIndex.Loc named = index.namedDefinition(name, path);
         if (named != null) {
             sb.append(" &mdash; <i>set / definition</i><br/><br/>Defined in ")
                     .append(escape(shortFile(named.file))).append(".");

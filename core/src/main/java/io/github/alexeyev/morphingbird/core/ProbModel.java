@@ -7,56 +7,33 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * A lightweight, dependency-free reader for Apertium {@code .prob} tagger model
- * files — enough to give useful hints <em>without</em> running
- * {@code apertium-tagger}.
- *
- * <p>A trained {@code .prob} is a binary serialization (Apertium's
- * {@code Compression} multibyte format) of an HMM tagger: a tagset, a set of
- * ambiguity classes (the tag-combinations the tagger learned to disambiguate),
- * and the transition/emission matrices. The strings are stored as
- * length-prefixed wide-character sequences, which appear in the byte stream as a
- * {@code 0x01 <len> (0x01 <char>)*} pattern. We decode just those strings — the
- * tagset and ambiguity-class vocabulary — and leave the probability matrices
- * alone (they are floating-point data with no navigational value).</p>
- *
- * <p>What this enables:</p>
- * <ul>
- *   <li><b>Untrained-placeholder detection.</b> {@code apertium-init} ships a
- *       fixed default {@code .prob}; many repos commit it unchanged. It has a
- *       known fingerprint and decodes to no real tagset, so Morphingbird can warn that
- *       the tagger has not actually been trained.</li>
- *   <li><b>Tagset recovery.</b> For a trained model, the distinct tags it knows
- *       — which the IDE can cross-check against the lexc/lexd
- *       {@code Multichar_Symbols} to flag a tagger trained on a different/older
- *       tagset than the current morphology.</li>
- *   <li><b>Model size.</b> The number of ambiguity classes, a rough proxy for
- *       how much the tagger distinguishes.</li>
- * </ul>
- *
- * <p>This is heuristic by nature (a reverse-engineered read of a binary format),
- * so it reports only what it can decode with confidence and never fabricates.</p>
+ * Extracts candidate strings from a byte stream. No model type, learned
+ * probabilities, analysis coverage or decision counts are inferred.
  */
 public final class ProbModel {
+    public enum Status { EMPTY, ZERO_FILLED, DEFAULT_TEMPLATE, UNKNOWN }
+    public final Status status;
 
     /** MD5 of the default {@code .prob} shipped by {@code apertium-init} (untrained). */
     private static final String DEFAULT_PROB_MD5 = "c5e8275d57e234e4824a5251c9c8e4be";
 
-    public final boolean looksUntrained;
+    /** Legacy signal for an empty or default file. Use status for reporting. */
+    @Deprecated public final boolean looksUntrained;
     public final int byteSize;
-    /** Distinct lowercase tags decoded from the model (empty if none/untrained). */
+    /** Distinct tag-shaped strings. */
     public final Set<String> tags;
-    /** All decoded tokens in order (tags + ambiguity-class members + any words). */
+    /** All string candidates in order. */
     public final List<String> tokens;
     /** A short human-readable note about the model's state. */
     public final String note;
-    /** How often each tag appears across the decoded ambiguity classes. */
+    /** Occurrences in the byte scan, independent of the tagger’s behavior. */
     public final java.util.Map<String, Integer> tagFrequency;
 
-    private ProbModel(boolean untrained, int size, Set<String> tags,
+    private ProbModel(Status status, int size, Set<String> tags,
                       List<String> tokens, String note,
                       java.util.Map<String, Integer> tagFrequency) {
-        this.looksUntrained = untrained;
+        this.status = status;
+        this.looksUntrained = status != Status.UNKNOWN;
         this.byteSize = size;
         this.tags = tags;
         this.tokens = tokens;
@@ -68,14 +45,18 @@ public final class ProbModel {
     public static ProbModel parse(byte[] data) {
         int size = data == null ? 0 : data.length;
         if (data == null || data.length == 0) {
-            return new ProbModel(true, 0, Set.of(), List.of(),
+            return new ProbModel(Status.EMPTY, 0, Set.of(), List.of(),
                     "Empty .prob file.", java.util.Map.of());
         }
 
-        // 1. Known untrained default? (fixed fingerprint, or decodes to nothing.)
+        boolean allZero = true;
+        for (byte b : data) if (b != 0) { allZero = false; break; }
+        if (allZero) return new ProbModel(Status.ZERO_FILLED, size, Set.of(), List.of(),
+                "The file contains only zero bytes. No usable model detected.", java.util.Map.of());
+        // Only an exact fingerprint match identifies the template.
         boolean defaultFingerprint = DEFAULT_PROB_MD5.equals(md5(data));
 
-        // 2. Decode the embedded strings.
+        // Other files remain unverified even when we recover strings.
         List<String> tokens = decodeStrings(data);
         Set<String> tags = new LinkedHashSet<>();
         java.util.Map<String, Integer> freq = new java.util.LinkedHashMap<>();
@@ -86,26 +67,15 @@ public final class ProbModel {
             }
         }
 
-        boolean untrained = defaultFingerprint || tags.isEmpty();
-        String note;
-        if (defaultFingerprint) {
-            note = "This looks like the untrained default .prob shipped by "
-                    + "apertium-init — train it with apertium-tagger before relying "
-                    + "on disambiguation.";
-        } else if (tags.isEmpty()) {
-            note = "No tagset could be decoded from this .prob; it may be empty, "
-                    + "untrained, or in a format Morphingbird does not read.";
-        } else {
-            note = "Trained tagger model: knows " + tags.size() + " tags.";
-        }
-        return new ProbModel(untrained, size, tags, tokens, note, freq);
+        Status status = defaultFingerprint ? Status.DEFAULT_TEMPLATE : Status.UNKNOWN;
+        String note = defaultFingerprint
+                ? "This file matches the known apertium-init template fingerprint."
+                : "Training status unknown. Found " + tags.size() + " distinct tag-shaped strings. "
+                  + "A string scan cannot verify the model format, coverage or decisions.";
+        return new ProbModel(status, size, Set.copyOf(tags), List.copyOf(tokens), note, java.util.Map.copyOf(freq));
     }
 
-    /**
-     * Decodes the length-prefixed wide-char strings from the multibyte stream.
-     * The pattern is {@code 0x01 <len> (0x01 <char>)*len}; anything else is a
-     * probability/count value we skip.
-     */
+    /** Heuristic scan for length-prefixed ASCII code units. */
     private static List<String> decodeStrings(byte[] d) {
         List<String> out = new ArrayList<>();
         int i = 0;
@@ -160,14 +130,14 @@ public final class ProbModel {
         }
     }
 
-    /** Canonical {@code <tag>} forms of the decoded tagset, for graph cross-checks. */
+    /** Canonical {@code <tag>} forms of the candidate strings, for graph cross-checks. */
     public Set<String> canonicalTags() {
         Set<String> out = new LinkedHashSet<>();
         for (String t : tags) out.add("<" + t + ">");
         return out;
     }
 
-    /** Tags sorted by how often they appear in ambiguity classes (most-used first). */
+    /** Candidates sorted by byte-pattern occurrence count. */
     public List<java.util.Map.Entry<String, Integer>> tagsByFrequency() {
         List<java.util.Map.Entry<String, Integer>> list =
                 new ArrayList<>(tagFrequency.entrySet());
@@ -178,18 +148,13 @@ public final class ProbModel {
         return list;
     }
 
-    /** The single most-used tag, or null. */
+    /** The most frequent byte-string candidate, or null. */
     public String topTag() {
         var byFreq = tagsByFrequency();
         return byFreq.isEmpty() ? null : byFreq.get(0).getKey();
     }
 
-    /**
-     * Result of comparing the tagger's tagset against the project's morphology
-     * tagset: which tags are shared, which only the morphology emits (the tagger
-     * can't disambiguate them), and which only the tagger carries (likely removed
-     * from the morphology since training).
-     */
+    /** Literal string overlap only. Field names are kept for API compatibility. */
     public static final class CrossCheck {
         public final List<String> shared;
         public final List<String> morphologyOnly;
@@ -202,7 +167,7 @@ public final class ProbModel {
         public boolean isClean() { return morphologyOnly.isEmpty() && taggerOnly.isEmpty(); }
     }
 
-    /** Compares this model's tagset against a set of canonical morphology tags. */
+    /** Compares candidate strings against a set of canonical morphology tags. */
     public CrossCheck crossCheck(Set<String> morphologyTags) {
         List<String> shared = new ArrayList<>();
         List<String> morphOnly = new ArrayList<>();

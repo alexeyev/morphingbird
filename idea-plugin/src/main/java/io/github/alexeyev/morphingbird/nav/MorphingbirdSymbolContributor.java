@@ -41,14 +41,11 @@ public final class MorphingbirdSymbolContributor implements ChooseByNameContribu
                                                      boolean includeNonProjectItems) {
         SymbolIndex index = MorphingbirdIndexService.getInstance(project).getIndex();
         if (index == null) return new NavigationItem[0];
-        SymbolIndex.Loc loc = index.lexiconDefinition(name);
-        if (loc == null) return new NavigationItem[0];
-
-        VirtualFile vf = LocalFileSystem.getInstance().findFileByPath(loc.file);
-        if (vf == null) return new NavigationItem[0];
-
         List<NavigationItem> out = new ArrayList<>();
-        out.add(new LexiconNavItem(project, name, vf, loc.start));
+        for (var loc : index.lexiconDefinitions(name)) {
+            VirtualFile vf = LocalFileSystem.getInstance().findFileByPath(loc.file);
+            if (vf != null) out.add(new LexiconNavItem(project, name, vf, loc.start));
+        }
         return out.toArray(new NavigationItem[0]);
     }
 

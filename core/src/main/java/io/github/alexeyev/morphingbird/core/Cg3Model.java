@@ -31,6 +31,7 @@ public final class Cg3Model {
         }
     }
 
+    public final List<LexcModel.SymbolRef> nameRefs = new ArrayList<>();
     public final List<Def> definitions = new ArrayList<>();
     /**
      * Canonical tag references (e.g. {@code <nom>}) found in list bodies and
@@ -138,6 +139,8 @@ public final class Cg3Model {
                 // / hyphen), not for CG3 keywords or set names (Capitalised).
                 if (!isCgKeyword(word) && looksLikeTag(word)) {
                     m.tagRefs.add(new LexcModel.SymbolRef("<" + word + ">", s, pos));
+                } else if (!isCgKeyword(word)) {
+                    m.nameRefs.add(new LexcModel.SymbolRef(word.replaceFirst("^@+", ""), s, pos));
                 }
                 atLineStart = false;
                 continue;

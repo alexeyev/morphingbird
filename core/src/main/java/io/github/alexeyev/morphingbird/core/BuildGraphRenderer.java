@@ -158,56 +158,12 @@ public final class BuildGraphRenderer {
 
     // --- helpers ---
 
-    /**
-     * Generates hints about a {@code .prob} tagger model relative to the
-     * project's morphology tagset. Surfaces an untrained placeholder, and for a
-     * trained model, the mismatch between what the tagger knows and what the
-     * morphology actually emits (tags the tagger can't disambiguate, and tags it
-     * knows that the morphology no longer has).
-     */
+    /** Compare spellings only. Presence in a binary does not establish tagger behaviour. */
     public static List<String> probHints(ProbModel prob, java.util.Set<String> morphologyTags) {
-        List<String> hints = new ArrayList<>();
-        if (prob == null) return hints;
-
-        hints.add(prob.note);
-        if (prob.looksUntrained || prob.tags.isEmpty()) {
-            return hints;   // nothing more meaningful to compare
-        }
-        if (morphologyTags == null || morphologyTags.isEmpty()) {
-            return hints;
-        }
-
-        java.util.Set<String> probTags = prob.canonicalTags();
-        List<String> morphOnly = new ArrayList<>();
-        for (String t : morphologyTags) if (!probTags.contains(t)) morphOnly.add(t);
-        List<String> taggerOnly = new ArrayList<>();
-        for (String t : probTags) if (!morphologyTags.contains(t)) taggerOnly.add(t);
-
-        int shared = probTags.size() - taggerOnly.size();
-        hints.add("Tagger/morphology tagset overlap: " + shared + " shared, "
-                + morphOnly.size() + " only in the morphology, "
-                + taggerOnly.size() + " only in the tagger.");
-
-        if (!morphOnly.isEmpty()) {
-            java.util.Collections.sort(morphOnly);
-            hints.add("The tagger was not trained on " + morphOnly.size()
-                    + " tag(s) your morphology emits, so words bearing them won't be "
-                    + "disambiguated: " + preview(morphOnly)
-                    + " — consider retraining with apertium-tagger.");
-        }
-        if (!taggerOnly.isEmpty()) {
-            java.util.Collections.sort(taggerOnly);
-            hints.add("The tagger knows " + taggerOnly.size()
-                    + " tag(s) your morphology no longer emits (likely removed since "
-                    + "training): " + preview(taggerOnly) + ".");
-        }
-        return hints;
-    }
-
-    private static String preview(List<String> items) {
-        int n = Math.min(items.size(), 12);
-        String head = String.join(", ", items.subList(0, n));
-        return items.size() > n ? head + ", …" : head;
+        if (prob == null) return List.of();
+        if (prob.tags.isEmpty() || morphologyTags == null || morphologyTags.isEmpty()) return List.of(prob.note);
+        var overlap = prob.crossCheck(morphologyTags);
+        return List.of(prob.note, overlap.shared.size() + " candidate spelling(s) also occur in source declarations.");
     }
 
     /** Mermaid node ids must be alphanumeric-ish; map arbitrary ids to safe ones. */

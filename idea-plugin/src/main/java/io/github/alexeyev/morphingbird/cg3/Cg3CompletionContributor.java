@@ -34,7 +34,7 @@ public final class Cg3CompletionContributor extends CompletionContributor {
                                                   @NotNull CompletionResultSet result) {
                         var project = params.getPosition().getProject();
                         SymbolIndex index =
-                                MorphingbirdIndexService.getInstance(project).getIndex();
+                                MorphingbirdIndexService.getInstance(project).getIndex(params.getOriginalFile().getVirtualFile());
                         if (index == null) return;
 
                         // Tags — presented as bare CG3 tokens (strip <>), since

@@ -1,6 +1,8 @@
 package io.github.alexeyev.morphingbird.core;
 
 import java.util.ArrayList;
+import java.util.ArrayDeque;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -21,7 +23,7 @@ import java.util.TreeMap;
  * <em>resolved</em> in twol. This index is where those spellings meet.</p>
  *
  * <p>It is a plain data structure with no IntelliJ dependency; the IntelliJ
- * layer builds one of these (cached, rebuilt on PSI change) and queries it.</p>
+ * layer joins immutable per-file contributions and queries the resulting graph.</p>
  */
 public final class SymbolIndex {
 
@@ -44,16 +46,23 @@ public final class SymbolIndex {
     private final Map<String, List<Loc>> archDecls = new TreeMap<>();
     // archiphoneme canonical -> resolution locations (twol Alphabet)
     private final Map<String, List<Loc>> archResolutions = new TreeMap<>();
+    private final Map<String, List<Loc>> ruleCenters = new TreeMap<>();
+    private final Map<Loc, List<ContRef>> edges = new LinkedHashMap<>();
+    private final Set<String> roots = new LinkedHashSet<>();
+    private volatile List<Diagnostic> diagnostics;
+    private final Map<String, Map<Integer, String>> lexiconSites = new LinkedHashMap<>();
+    private final Map<String, Set<String>> units = new LinkedHashMap<>();
+    private final Set<String> sharedInputs = new HashSet<>();
     // archiphoneme canonical -> use locations (lexc entries, twol sets)
     private final Map<String, List<Loc>> archUses = new TreeMap<>();
     // LEXICON name -> definition location
-    private final Map<String, Loc> lexiconDefs = new LinkedHashMap<>();
+    private final Map<String, List<Loc>> lexiconDefs = new LinkedHashMap<>();
     // LEXICON name -> continuation-reference locations (who continues into it)
     private final Map<String, List<Loc>> lexiconUses = new TreeMap<>();
     // continuation references that need checking: name -> ref locations
     private final List<ContRef> continuationRefs = new ArrayList<>();
     // CG3 / twol named defs: name -> location (for intra-file navigation)
-    private final Map<String, Loc> namedDefs = new LinkedHashMap<>();
+    private final Map<String, List<Loc>> namedDefs = new LinkedHashMap<>();
     // named-def uses (e.g. lttoolbox <par n="..">): name -> use locations
     private final Map<String, List<Loc>> namedUses = new TreeMap<>();
     // Per lexc file: best offset to insert a new Multichar_Symbols declaration.
@@ -70,6 +79,8 @@ public final class SymbolIndex {
 
     /** Adds a parsed lexc file's contributions to the graph. */
     public void addLexc(String file, LexcModel m) {
+        diagnostics = null;
+        var sites = lexiconSites.computeIfAbsent(file, key -> new java.util.HashMap<>());
         if (m.multicharInsertOffset >= 0) {
             multicharInsert.put(file, m.multicharInsertOffset);
         }
@@ -79,9 +90,12 @@ public final class SymbolIndex {
             else add(archDecls, d.canonical, loc);
         }
         for (LexcModel.Lexicon lex : m.lexicons) {
-            // Only the first definition wins for "go to definition"; duplicates
-            // are still discoverable via the duplicate check below.
-            lexiconDefs.putIfAbsent(lex.name, new Loc(file, lex.nameStart, lex.nameEnd));
+            Loc owner = new Loc(file, lex.nameStart, lex.nameEnd);
+            add(lexiconDefs, lex.name, owner);
+            sites.put(owner.start, lex.name);
+            if ("Root".equals(lex.name)) roots.add(file);
+            List<ContRef> outgoing = new ArrayList<>();
+            edges.put(owner, outgoing);
             for (LexcModel.Entry e : lex.entries) {
                 for (LexcModel.SymbolRef t : e.tags) {
                     add(tagUses, t.canonical, new Loc(file, t.start, t.end));
@@ -91,7 +105,10 @@ public final class SymbolIndex {
                 }
                 if (e.continuation != null) {
                     Loc loc = new Loc(file, e.continuationStart, e.continuationEnd);
-                    continuationRefs.add(new ContRef(e.continuation, loc));
+                    sites.put(loc.start, e.continuation);
+                    ContRef edge = new ContRef(e.continuation, loc);
+                    continuationRefs.add(edge);
+                    outgoing.add(edge);
                     add(lexiconUses, e.continuation, loc);
                 }
             }
@@ -100,6 +117,11 @@ public final class SymbolIndex {
 
     /** Adds a parsed twol file's contributions. */
     public void addTwol(String file, TwolModel m) {
+        for (var ref : m.nameRefs) add(namedUses, ref.canonical, new Loc(file, ref.start, ref.end));
+        diagnostics = null;
+        for (TwolModel.Center r : m.centers) {
+            add(ruleCenters, r.archiphoneme(), new Loc(file, r.start(), r.end()));
+        }
         for (TwolModel.Resolved r : m.resolvedArchiphonemes) {
             add(archResolutions, r.archiphoneme, new Loc(file, r.start, r.end));
         }
@@ -107,17 +129,19 @@ public final class SymbolIndex {
             add(archUses, ar.canonical, new Loc(file, ar.start, ar.end));
         }
         for (TwolModel.Named s : m.sets) {
-            namedDefs.putIfAbsent(s.name, new Loc(file, s.start, s.end));
+            add(namedDefs, s.name, new Loc(file, s.start, s.end));
         }
         for (TwolModel.Named d : m.definitions) {
-            namedDefs.putIfAbsent(d.name, new Loc(file, d.start, d.end));
+            add(namedDefs, d.name, new Loc(file, d.start, d.end));
         }
     }
 
     /** Adds a parsed CG3 file's contributions. */
     public void addCg3(String file, Cg3Model m) {
+        for (var ref : m.nameRefs) add(namedUses, ref.canonical, new Loc(file, ref.start, ref.end));
+        diagnostics = null;
         for (Cg3Model.Def d : m.definitions) {
-            namedDefs.putIfAbsent(d.name, new Loc(file, d.start, d.end));
+            add(namedDefs, d.name, new Loc(file, d.start, d.end));
         }
         for (LexcModel.SymbolRef t : m.tagRefs) {
             add(tagUses, t.canonical, new Loc(file, t.start, t.end));
@@ -133,6 +157,7 @@ public final class SymbolIndex {
      * defs with their in-pattern references as named uses.
      */
     public void addLexd(String file, LexdModel m) {
+        diagnostics = null;
         // lexd tags are declarations of the morphological vocabulary.
         for (LexcModel.SymbolRef t : m.tagRefs) {
             add(tagDecls, t.canonical, new Loc(file, t.start, t.end));
@@ -141,7 +166,7 @@ public final class SymbolIndex {
             add(archUses, ar.canonical, new Loc(file, ar.start, ar.end));
         }
         for (LexdModel.Def d : m.definitions) {
-            namedDefs.putIfAbsent(d.name, new Loc(file, d.start, d.end));
+            add(namedDefs, d.name, new Loc(file, d.start, d.end));
         }
         for (LexcModel.SymbolRef ref : m.nameRefs) {
             add(namedUses, ref.canonical, new Loc(file, ref.start, ref.end));
@@ -156,6 +181,7 @@ public final class SymbolIndex {
      * outputs are not symbols in the graph (they belong to UD, not Apertium).
      */
     public void addUdx(String file, UdxModel m) {
+        diagnostics = null;
         for (LexcModel.SymbolRef t : m.tagRefs) {
             add(tagUses, t.canonical, new Loc(file, t.start, t.end));
         }
@@ -169,6 +195,7 @@ public final class SymbolIndex {
      * lttoolbox-internal navigation.
      */
     public void addDix(String file, DixModel m) {
+        diagnostics = null;
         // sdef = a tag definition that also lives in the dix; we treat lexc's
         // Multichar_Symbols as the canonical declaration, but a dix sdef is also
         // a declaration site, so record it as one.
@@ -183,12 +210,65 @@ public final class SymbolIndex {
         }
         // pardef/par are lttoolbox-internal named defs/uses.
         for (DixModel.Def pardef : m.pardefs) {
-            namedDefs.putIfAbsent(pardef.name, new Loc(file, pardef.start, pardef.end));
+            add(namedDefs, pardef.name, new Loc(file, pardef.start, pardef.end));
         }
         for (DixModel.Ref par : m.parUses) {
             // record the par use under a synthetic key space so namedUses works
             add(namedUses, par.name, new Loc(file, par.start, par.end));
         }
+    }
+
+    public void addMakefile(String directory, String text) {
+        for (var files : BuildGraphModel.lexcUnits(text)) {
+            var unit = new LinkedHashSet<String>();
+            for (String file : files) unit.add(directory + "/" + file);
+            for (String file : unit) registerUnit(file, unit);
+        }
+        diagnostics = null;
+    }
+
+    private void registerUnit(String file, Set<String> unit) {
+        var old = units.putIfAbsent(file, unit);
+        if (old != null && !old.equals(unit)) sharedInputs.add(file);
+    }
+
+    private boolean ambiguousUnit(String file) {
+        var members = units.get(file);
+        if (members == null) return false;
+        for (var member : members) {
+            if (sharedInputs.contains(member) || !lexiconSites.containsKey(member)) return true;
+        }
+        return false;
+    }
+
+    /** Join already parsed file contributions. Locations are immutable, so the
+     * expensive scan, parse and offset allocation are done once per edit. */
+    public static SymbolIndex join(Iterable<SymbolIndex> files) {
+        SymbolIndex result = new SymbolIndex();
+        for (var part : files) {
+            merge(result.tagDecls, part.tagDecls);
+            merge(result.tagUses, part.tagUses);
+            merge(result.archDecls, part.archDecls);
+            merge(result.archUses, part.archUses);
+            merge(result.archResolutions, part.archResolutions);
+            merge(result.ruleCenters, part.ruleCenters);
+            merge(result.lexiconDefs, part.lexiconDefs);
+            merge(result.lexiconUses, part.lexiconUses);
+            merge(result.namedDefs, part.namedDefs);
+            merge(result.namedUses, part.namedUses);
+            result.lexiconSites.putAll(part.lexiconSites);
+            result.sharedInputs.addAll(part.sharedInputs);
+            part.units.forEach(result::registerUnit);
+            result.edges.putAll(part.edges);
+            result.continuationRefs.addAll(part.continuationRefs);
+            result.roots.addAll(part.roots);
+            result.multicharInsert.putAll(part.multicharInsert);
+        }
+        return result;
+    }
+
+    private static void merge(Map<String, List<Loc>> dst, Map<String, List<Loc>> src) {
+        src.forEach((key, values) -> dst.computeIfAbsent(key, k -> new ArrayList<>()).addAll(values));
     }
 
     // --- queries (navigation / dependency) ---------------------------------
@@ -205,7 +285,16 @@ public final class SymbolIndex {
 
     /** twol rule(s) that resolve an archiphoneme (the lexc->twol bridge). */
     public List<Loc> archiphonemeResolutions(String canonical) {
-        return archResolutions.getOrDefault(canonical, List.of());
+        List<Loc> rules = ruleCenters(canonical);
+        return rules.isEmpty() ? alphabetPairs(canonical) : rules;
+    }
+
+    public List<Loc> ruleCenters(String symbol) {
+        return ruleCenters.getOrDefault(symbol, List.of());
+    }
+
+    public List<Loc> alphabetPairs(String symbol) {
+        return archResolutions.getOrDefault(symbol, List.of());
     }
 
     /** Every place an archiphoneme is used (lexc entries + twol set bodies). */
@@ -220,7 +309,50 @@ public final class SymbolIndex {
 
     /** Definition location of a LEXICON, or null. */
     public Loc lexiconDefinition(String name) {
-        return lexiconDefs.get(name);
+        return lexiconDefinition(name, null);
+    }
+
+    public List<Loc> lexiconDefinitions(String name) {
+        return lexiconDefs.getOrDefault(name, List.of());
+    }
+
+    /** Every file declaring Root is an independent transducer. A fragment
+     * without a Root can join a single unambiguous transducer in the module. */
+    public Loc lexiconDefinition(String name, String from) {
+        List<Loc> choices = lexiconDefinitions(name);
+        Set<String> members = units.get(from);
+        if (members != null) {
+            if (ambiguousUnit(from)) return null;
+            Loc resolved = null;
+            for (var d : choices) {
+                if (!members.contains(d.file)) continue;
+                if (resolved != null) return null;
+                resolved = d;
+            }
+            return resolved;
+        }
+        Loc local = null;
+        for (Loc d : choices) {
+            if (!d.file.equals(from)) continue;
+            if (local != null) return null;
+            local = d;
+        }
+        if (local != null) return local;
+        if (choices.size() != 1 || (from != null && roots.size() > 1)) return null;
+        if (from != null && units.containsKey(choices.getFirst().file)) return null;
+        return choices.getFirst();
+    }
+
+    public boolean isLexiconSite(String name, String file, int offset) {
+        if (LexcModel.isBuiltinContinuation(name)) return false;
+        var sites = lexiconSites.get(file);
+        return sites != null && name.equals(sites.get(offset));
+    }
+
+    public List<Loc> lexiconUsages(String name, Loc definition) {
+        if (definition == null) return List.of();
+        return lexiconUsages(name).stream()
+                .filter(l -> lexiconDefinition(name, l.file) == definition).toList();
     }
 
     /** Locations that continue into a given LEXICON (Find Usages). */
@@ -230,7 +362,22 @@ public final class SymbolIndex {
 
     /** Definition of a twol Set / Definition or CG3 LIST / SET, or null. */
     public Loc namedDefinition(String name) {
-        return namedDefs.get(name);
+        return namedDefinition(name, null);
+    }
+
+    public Loc namedDefinition(String name, String file) {
+        List<Loc> options = namedDefs.getOrDefault(name, List.of());
+        if (file != null) {
+            Loc local = null;
+            for (Loc l : options) if (l.file.equals(file)) {
+                if (local != null) return null;
+                local = l;
+            }
+            if (local != null) return local;
+            int dot = file.lastIndexOf('.');
+            if (dot >= 0) options = options.stream().filter(l -> l.file.endsWith(file.substring(dot))).toList();
+        }
+        return options.size() == 1 ? options.getFirst() : null;
     }
 
     /** Uses of a named def (e.g. lttoolbox {@code <par n="..">} paradigm uses). */
@@ -244,41 +391,39 @@ public final class SymbolIndex {
         return v == null ? -1 : v;
     }
 
-    /**
-     * Picks a lexc file to receive a new tag declaration. Prefers the file with
-     * the most existing declarations (the "main" lexicon), so a fix lands where
-     * a reader would expect. Returns null if no lexc file has a
-     * {@code Multichar_Symbols} block.
-     */
     public String primaryMulticharFile() {
-        String best = null;
-        int bestCount = -1;
-        // Count declarations per file to find the principal lexc.
-        Map<String, Integer> perFile = new LinkedHashMap<>();
-        for (List<Loc> locs : tagDecls.values()) {
-            for (Loc l : locs) perFile.merge(l.file, 1, Integer::sum);
-        }
-        for (Map.Entry<String, Integer> e : multicharInsert.entrySet()) {
-            int c = perFile.getOrDefault(e.getKey(), 0);
-            if (c > bestCount) { bestCount = c; best = e.getKey(); }
-        }
-        return best;
+        return multicharFileFor(null);
     }
 
-    /**
-     * All source locations that must change when a LEXICON is renamed: its
-     * declaration plus every continuation reference to it (across files). Used by
-     * the rename refactoring. Locations are returned grouped by file so callers
-     * can edit one document at a time, and within each file in descending start
-     * order so edits don't invalidate later offsets.
-     */
-    public Map<String, List<Loc>> lexiconRenameSites(String name) {
-        Map<String, List<Loc>> byFile = new LinkedHashMap<>();
-        Loc def = lexiconDefs.get(name);
-        if (def != null) {
-            byFile.computeIfAbsent(def.file, k -> new ArrayList<>()).add(def);
+    /** Never send a quick-fix to a dictionary based on size or traversal order. */
+    public String multicharFileFor(String source) {
+        if (ambiguousUnit(source)) return null;
+        if (multicharInsert.containsKey(source)) return source;
+        if (units.containsKey(source)) {
+            var targets = units.get(source).stream().filter(multicharInsert::containsKey).toList();
+            return targets.size() == 1 ? targets.getFirst() : null;
         }
-        for (Loc use : lexiconUses.getOrDefault(name, List.of())) {
+        if (source != null && source.endsWith(".lexc") && roots.size() > 1) return null;
+        if (source != null && source.lastIndexOf('.') >= 0) {
+            String peer = source.substring(0, source.lastIndexOf('.')) + ".lexc";
+            if (multicharInsert.containsKey(peer)) return peer;
+        }
+        if (multicharInsert.size() != 1 || roots.size() > 1) return null;
+        return multicharInsert.keySet().iterator().next();
+    }
+
+    public Map<String, List<Loc>> lexiconRenameSites(String name) {
+        return lexiconRenameSites(name, null);
+    }
+
+    public Map<String, List<Loc>> lexiconRenameSites(String name, String source) {
+        Map<String, List<Loc>> byFile = new LinkedHashMap<>();
+        Loc def = lexiconDefinition(name, source);
+        if (def == null || "Root".equals(name)) return Map.of();
+        // Decline a partial rename if fragments have no unique owner.
+        if (lexiconUsages(name).stream().anyMatch(l -> lexiconDefinition(name, l.file) == null)) return Map.of();
+        byFile.computeIfAbsent(def.file, k -> new ArrayList<>()).add(def);
+        for (Loc use : lexiconUsages(name, def)) {
             byFile.computeIfAbsent(use.file, k -> new ArrayList<>()).add(use);
         }
         // Sort each file's edits by descending start so applying them in order
@@ -357,21 +502,21 @@ public final class SymbolIndex {
      *   <li>continuation classes that name no LEXICON (and aren't built-ins);</li>
      *   <li>tags used (in lexc or CG3) that were never declared;</li>
      *   <li>archiphonemes used but never resolved by any twol rule;</li>
-     *   <li>LEXICONs that nothing ever continues into (dead code), except Root;
-     *   </li>
-     *   <li>tags declared but never used anywhere (dead vocabulary).</li>
+     *   <li>LEXICONs unreachable from a known Root.</li>
      * </ul>
      */
     public List<Diagnostic> validate() {
+        List<Diagnostic> existing = diagnostics;
+        if (existing != null) return existing;
         List<Diagnostic> out = new ArrayList<>();
 
         // 1. Unresolved continuation classes.
         for (ContRef ref : continuationRefs) {
             if (LexcModel.isBuiltinContinuation(ref.name)) continue;
-            if (!lexiconDefs.containsKey(ref.name)) {
+            if (lexiconDefinition(ref.name, ref.loc.file) == null) {
                 out.add(new Diagnostic(Diagnostic.Severity.ERROR,
                         "Unresolved continuation class '" + ref.name
-                                + "': no LEXICON with this name", ref.loc,
+                                + "': no unique LEXICON in this transducer", ref.loc,
                         Diagnostic.Kind.UNRESOLVED_CONTINUATION, ref.name));
             }
         }
@@ -391,37 +536,48 @@ public final class SymbolIndex {
 
         // 3. Archiphonemes used but never resolved by twol.
         for (Map.Entry<String, List<Loc>> e : archUses.entrySet()) {
-            if (!archResolutions.containsKey(e.getKey())) {
+            if (!archResolutions.containsKey(e.getKey()) && !ruleCenters.containsKey(e.getKey())) {
                 for (Loc loc : e.getValue()) {
                     out.add(new Diagnostic(Diagnostic.Severity.WARNING,
                             "Archiphoneme '" + e.getKey()
-                                    + "' is never resolved by a twol rule; it"
+                                    + "' has no alphabet pair or explicit twol center. It"
                                     + " may leak into surface forms", loc,
                             Diagnostic.Kind.UNRESOLVED_ARCHIPHONEME, e.getKey()));
                 }
             }
         }
 
-        // 4. Unreachable LEXICONs (nothing continues into them), except Root.
-        for (Map.Entry<String, Loc> e : lexiconDefs.entrySet()) {
-            String name = e.getKey();
-            if (name.equalsIgnoreCase("Root")) continue;
-            if (!lexiconUses.containsKey(name)) {
-                out.add(new Diagnostic(Diagnostic.Severity.WARNING,
-                        "LEXICON '" + name + "' is never used as a continuation"
-                                + " class (unreachable)", e.getValue(),
-                        Diagnostic.Kind.UNREACHABLE_LEXICON, name));
+        // Traverse definitions by identity, including cycles and split lexicons.
+        var pending = new ArrayDeque<>(lexiconDefinitions("Root"));
+        var reachable = new HashSet<Loc>();
+        while (!pending.isEmpty()) {
+            Loc source = pending.remove();
+            if (!reachable.add(source)) continue;
+            for (ContRef edge : edges.getOrDefault(source, List.of())) {
+                Loc child = lexiconDefinition(edge.name, source.file);
+                if (child != null && !reachable.contains(child)) pending.add(child);
             }
         }
-
-        return out;
+        if (!roots.isEmpty()) {
+            lexiconDefs.forEach((name, locations) -> {
+                for (Loc loc : locations) {
+                    // With several independent roots the ownership of a loose
+                    // fragment is unknown. Don't call the entire fragment dead.
+                    if (roots.size() > 1 && !roots.contains(loc.file) && !units.containsKey(loc.file)) continue;
+                    if (!reachable.contains(loc)) out.add(new Diagnostic(Diagnostic.Severity.WARNING,
+                            "LEXICON '" + name + "' is unreachable from Root", loc,
+                            Diagnostic.Kind.UNREACHABLE_LEXICON, name));
+                }
+            });
+        }
+        return diagnostics = List.copyOf(out);
     }
 
     // --- stats / debugging -------------------------------------------------
 
     public Map<String, Integer> stats() {
         Map<String, Integer> s = new LinkedHashMap<>();
-        s.put("lexicons", lexiconDefs.size());
+        s.put("lexicons", lexiconDefs.values().stream().mapToInt(List::size).sum());
         s.put("declaredTags", tagDecls.size());
         s.put("declaredArchiphonemes", archDecls.size());
         s.put("resolvedArchiphonemes", archResolutions.size());

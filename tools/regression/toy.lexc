@@ -1,0 +1,12 @@
+Multichar_Symbols
+%<n%>
+%<sg%>
+%<pl%>
+%{S%}
+LEXICON Root
+cat:cat Noun ;
+LEXICON Noun
+%<n%>: Num ;
+LEXICON Num
+%<sg%>: # ;
+%<pl%>:%{S%} # ;

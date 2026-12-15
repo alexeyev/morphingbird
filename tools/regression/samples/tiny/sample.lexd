@@ -1,0 +1,8 @@
+PATTERNS
+Sample
+
+PATTERN Sample
+MyRoot [<n>:]
+
+LEXICON MyRoot
+cat
