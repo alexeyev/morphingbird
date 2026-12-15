@@ -1,0 +1,5 @@
+Alphabet
+c a t %{S%}:s %{S%}:z ;
+Rules
+"plural after t"
+%{S%}:s <=> t _ ;

@@ -158,6 +158,47 @@ public final class BuildGraphModel {
             "hfst-strings2fst", "hfst-fst2strings"
     };
 
+    /**
+     * Explicit lexc inputs of simple HFST recipes. Understand literal file
+     * arguments, $< and $^, and the same simple variables as the pipeline view.
+     * No shell, macros or build commands are executed.
+     */
+    public static List<Set<String>> lexcUnits(String makefile) {
+        String mk = makefile.replace("\\\n", " ");
+        var vars = collectVars(mk);
+        vars.putIfAbsent("srcdir", ".");
+        var units = new ArrayList<Set<String>>();
+        var recipe = Pattern.compile("^(?:@|-)?.*?\\bhfst-lexc\\s+(.+)$");
+        String prerequisites = "";
+        for (String line : mk.split("\\R")) {
+            if (line.isBlank() || line.stripLeading().startsWith("#")) continue;
+            if (!line.startsWith("\t") && !line.startsWith("    ")) {
+                var target = RULE.matcher(line);
+                prerequisites = target.matches() ? expandVars(target.group(2).split("#",2)[0].trim(),vars) : "";
+                continue;
+            }
+            if (prerequisites.isEmpty() || !line.contains("hfst-lexc")) continue;
+            var cmd = recipe.matcher(line.strip().split("[|;#]",2)[0]);
+            if (!cmd.matches()) continue;
+            String args = expandVars(cmd.group(1),vars).replace("$^",prerequisites)
+                    .replace("$<",prerequisites.split("\\s+")[0]);
+            var members = new LinkedHashSet<String>();
+            boolean skipOutput = false;
+            for (String arg : args.split("\\s+")) {
+                if (skipOutput) { skipOutput = false; continue; }
+                if (arg.equals("-o") || arg.equals("--output")) { skipOutput = true; continue; }
+                if (arg.startsWith("-") || arg.equals("$@")) continue;
+                String file = arg.replace("\"","").replace("'","");
+                if (file.startsWith("./")) file = file.substring(2);
+                if (file.contains("$") || file.contains("*") || file.contains("../")
+                        || file.startsWith("/")) { members.clear(); break; }
+                if (file.endsWith(".lexc")) members.add(file);
+            }
+            if (!members.isEmpty()) units.add(Set.copyOf(members));
+        }
+        return units;
+    }
+
     private void parseMakefile(String mk) {
         // Resolve the common automake variables (LANG1, BASENAME, ...) so targets
         // and prereqs map onto real-looking filenames instead of $(VAR) noise.
@@ -262,6 +303,7 @@ public final class BuildGraphModel {
                 String rep = vars.get(name);
                 if (rep == null) rep = m.group(0);   // leave unknown vars intact
                 else any = true;
+                if (sb.length() + rep.length() > 262144) return s;
                 m.appendReplacement(sb, Matcher.quoteReplacement(rep));
             }
             m.appendTail(sb);

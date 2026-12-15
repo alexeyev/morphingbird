@@ -1,98 +1,73 @@
 package io.github.alexeyev.morphingbird.refs;
 
-import com.intellij.openapi.project.Project;
+import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.util.TextRange;
 import com.intellij.openapi.vfs.LocalFileSystem;
-import com.intellij.openapi.vfs.VirtualFile;
-import com.intellij.psi.PsiElement;
-import com.intellij.psi.PsiManager;
-import com.intellij.psi.PsiPolyVariantReference;
-import com.intellij.psi.PsiReferenceBase;
-import com.intellij.psi.ResolveResult;
-import com.intellij.psi.PsiElementResolveResult;
+import com.intellij.psi.*;
 import io.github.alexeyev.morphingbird.core.SymbolIndex;
 import io.github.alexeyev.morphingbird.index.MorphingbirdIndexService;
 import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
 
-/**
- * A cross-file reference from a lexc token to its declaration(s), resolved
- * through the cached {@link SymbolIndex}. Implementing a real
- * {@link PsiPolyVariantReference} (rather than only a goto handler) is what lets
- * the platform's Find Usages, reference highlighting, and Rename work for free.
- *
- * <p>The reference kind is decided by the token: a continuation-class IDENTIFIER
- * resolves to its {@code LEXICON}; a TAG to its {@code Multichar_Symbols}
- * declaration; an ARCHIPHONEME to the twol rule(s) that resolve it (the
- * cross-DSL jump). Targets are the leaf PSI elements at the index offsets.</p>
- */
+/** Semantic references point to declarations. The explicit navigation action
+ * can additionally take a lexc archiphoneme directly to a TWOL rule. */
 public final class MorphingbirdSymbolReference extends PsiReferenceBase<PsiElement>
         implements PsiPolyVariantReference {
-
-    /** What the referenced token denotes. */
     public enum Kind { CONTINUATION, TAG, ARCHIPHONEME, NAMED }
-
     private final Kind kind;
-    private final String key;     // canonical key into the index
+    private final String key;
 
-    public MorphingbirdSymbolReference(@NotNull PsiElement element, TextRange rangeInElement,
-                                   Kind kind, String key) {
-        super(element, rangeInElement);
+    public MorphingbirdSymbolReference(@NotNull PsiElement element, TextRange range, Kind kind, String key) {
+        super(element, range);
         this.kind = kind;
         this.key = key;
     }
 
-    @Override
-    public ResolveResult @NotNull [] multiResolve(boolean incompleteCode) {
-        Project project = getElement().getProject();
-        SymbolIndex index = MorphingbirdIndexService.getInstance(project).getIndex();
-        if (index == null) return ResolveResult.EMPTY_ARRAY;
-
-        List<SymbolIndex.Loc> locs = new ArrayList<>();
+    public List<PsiElement> targets(boolean navigate) {
+        var source = getElement().getContainingFile().getVirtualFile();
+        if (source == null) return List.of();
+        var project = getElement().getProject();
+        var index = MorphingbirdIndexService.getInstance(project).getIndex(source);
+        String path = source.getPath();
+        var locs = new ArrayList<SymbolIndex.Loc>();
         switch (kind) {
-            case CONTINUATION:
-                SymbolIndex.Loc def = index.lexiconDefinition(key);
-                if (def != null) locs.add(def);
-                break;
-            case TAG:
-                locs.addAll(index.tagDeclarations(key));
-                break;
-            case ARCHIPHONEME:
-                locs.addAll(index.archiphonemeResolutions(key));
+            case CONTINUATION -> locs.add(index.lexiconDefinition(key, path));
+            case TAG -> locs.addAll(index.tagDeclarations(key));
+            case ARCHIPHONEME -> {
+                boolean twol = path.endsWith(".twol") || path.endsWith(".twoc");
+                if (navigate && !twol) locs.addAll(index.archiphonemeResolutions(key));
                 if (locs.isEmpty()) locs.addAll(index.archiphonemeDeclarations(key));
-                break;
-            case NAMED:
-                SymbolIndex.Loc named = index.namedDefinition(key);
-                if (named != null) locs.add(named);
-                break;
+                if (locs.isEmpty()) locs.addAll(index.archiphonemeResolutions(key));
+            }
+            case NAMED -> locs.add(index.namedDefinition(key, path));
         }
-        if (locs.isEmpty()) return ResolveResult.EMPTY_ARRAY;
-
-        PsiManager pm = PsiManager.getInstance(project);
-        List<ResolveResult> results = new ArrayList<>();
-        for (SymbolIndex.Loc loc : locs) {
-            VirtualFile vf = LocalFileSystem.getInstance().findFileByPath(loc.file);
-            if (vf == null) continue;
-            var psiFile = pm.findFile(vf);
-            if (psiFile == null) continue;
-            PsiElement leaf = psiFile.findElementAt(loc.start);
-            results.add(new PsiElementResolveResult(leaf != null ? leaf : psiFile));
+        List<PsiElement> out = new ArrayList<>();
+        var psi = PsiManager.getInstance(project);
+        for (var loc : locs) {
+            ProgressManager.checkCanceled();
+            if (loc == null || (loc.file.equals(path) && getElement().getTextRange().contains(loc.start))) continue;
+            var vf = LocalFileSystem.getInstance().findFileByPath(loc.file);
+            var file = vf == null ? null : psi.findFile(vf);
+            var leaf = file == null ? null : file.findElementAt(loc.start);
+            if (leaf != null) out.add(leaf);
         }
-        return results.toArray(ResolveResult.EMPTY_ARRAY);
+        return out;
     }
 
-    @Override
-    public @Nullable PsiElement resolve() {
-        ResolveResult[] r = multiResolve(false);
-        return r.length == 1 ? r[0].getElement() : null;
+    @Override public ResolveResult @NotNull [] multiResolve(boolean incompleteCode) {
+        return targets(false).stream().map(PsiElementResolveResult::new).toArray(ResolveResult[]::new);
     }
 
-    @Override
-    public Object @NotNull [] getVariants() {
-        // Completion is handled by LexcCompletionContributor; no ref variants.
-        return EMPTY_ARRAY;
+    @Override public PsiElement resolve() {
+        var targets = targets(false);
+        return targets.size() == 1 ? targets.getFirst() : null;
     }
+
+    @Override public boolean isReferenceTo(@NotNull PsiElement element) {
+        return targets(false).stream().anyMatch(target -> target.isEquivalentTo(element));
+    }
+
+    @Override public Object @NotNull [] getVariants() { return EMPTY_ARRAY; }
 }

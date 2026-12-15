@@ -1,0 +1,11 @@
+Multichar_Symbols
+%<nom%>
+%{G%}
+
+LEXICON Root
+cat:cat Noun ;
+dog:dog Missing ;
+
+LEXICON Noun
+%<nom%>:%{G%} # ;
+%<acc%>: # ;

@@ -1,0 +1,8 @@
+Alphabet
+ a b ;
+
+Rules
+
+"bad rule"
+a:b <=> _ ;
+this is not valid twol syntax @@@

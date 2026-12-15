@@ -1,8 +1,7 @@
 package io.github.alexeyev.morphingbird.core;
 
-import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.File;
-import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -52,7 +51,6 @@ public final class CompilerRunner {
         }
     }
 
-    private static final Kind[] KINDS = Kind.values();
 
     /** Picks the compiler kind from a filename, or null if unsupported. */
     public static Kind kindForFile(String name) {
@@ -69,9 +67,14 @@ public final class CompilerRunner {
      */
     public static Result compile(Kind kind, String fileName, String content,
                                  String toolOverrideDir) {
+        return compile(kind, fileName, content, toolOverrideDir, () -> {});
+    }
+
+    public static Result compile(Kind kind, String fileName, String content,
+                                 String toolOverrideDir, Runnable checkCancelled) {
         List<Diag> diags = new ArrayList<>();
         String tool = toolFor(kind);
-        String bin = resolve(tool, toolOverrideDir);
+        String bin = LocalTool.resolve(tool, toolOverrideDir);
         if (bin == null) {
             return new Result(diags, false, tool);
         }
@@ -86,23 +89,23 @@ public final class CompilerRunner {
             List<String> cmd = command(kind, bin, src, out);
             ProcessBuilder pb = new ProcessBuilder(cmd);
             pb.directory(tmp.toFile());
-            pb.redirectErrorStream(true);
-            Process p = pb.start();
-
-            StringBuilder output = new StringBuilder();
-            try (BufferedReader r = new BufferedReader(
-                    new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = r.readLine()) != null) {
-                    output.append(line).append('\n');
-                }
+            // Full TWOL grammars can take several minutes, even for a small source file.
+            var result = LocalTool.run(pb, tmp, true, checkCancelled, kind == Kind.TWOL ? 300 : 30);
+            String output = result.stdout().replace(tmp.toString() + File.separator, "");
+            parseDiagnostics(kind, output, src.getFileName().toString(), diags);
+            if (result.exit() != 0 && diags.stream().noneMatch(d -> d.severity == Diag.Severity.ERROR)) {
+                String details = output.strip().replaceAll("\\s+", " ");
+                if (details.length() > 500) details = details.substring(0, 500) + "…";
+                diags.add(new Diag(Diag.Severity.ERROR, 0, 0,
+                        "Compiler exited with code " + result.exit() + ". " + details));
             }
-            p.waitFor();
-            parseDiagnostics(kind, output.toString(), src.getFileName().toString(), diags);
-        } catch (Exception e) {
-            // Treat infrastructure failure as "no diagnostics" rather than noise.
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            diags.add(new Diag(Diag.Severity.WARNING, 0, 0, "Compilation interrupted"));
+        } catch (IOException e) {
+            diags.add(new Diag(Diag.Severity.ERROR, 0, 0, "Compilation failed. " + e.getMessage()));
         } finally {
-            if (tmp != null) deleteRecursively(tmp.toFile());
+            LocalTool.clean(tmp);
         }
         return new Result(diags, true, tool);
     }
@@ -144,7 +147,7 @@ public final class CompilerRunner {
     /** File name in temp dir; keep extension so the tool recognises it. */
     private static String safeName(String fileName, Kind kind) {
         String base = new File(fileName).getName();
-        if (base.isBlank()) {
+        if (base.isBlank() || base.equals(".") || base.equals("..")) {
             switch (kind) {
                 case LEXC: return "buffer.lexc";
                 case TWOL: return "buffer.twol";
@@ -157,56 +160,35 @@ public final class CompilerRunner {
     // --- diagnostic parsing ------------------------------------------------
 
     // hfst-twolc / hfst-lexc style:  file:line:col: message   OR  file:line.col-...
-    private static final Pattern LINE_COL = Pattern.compile(
-            "(?:^|\\s)([^\\s:]+):(\\d+)(?:[:.](\\d+))?(?:-\\S+)?:?\\s*(.*)$");
-    // cg-comp style: "Error: ... on line N" or "line N:"
-    private static final Pattern CG_LINE = Pattern.compile(
-            "(?i)(error|warning)[^\\n]*?line\\s+(\\d+)[:\\s]*(.*)$");
+    private static final Pattern TWOL_LINE = Pattern.compile("(?i)^on\\s+line\\s+(\\d+)\\s*:?\\s*(.*)$");
+    private static final Pattern CG_LINE = Pattern.compile("(?i)\\b(error|warning)\\b.*?\\bline\\s+(\\d+)\\b");
 
-    static void parseDiagnostics(Kind kind, String output, String srcName,
-                                 List<Diag> out) {
-        for (String raw : output.split("\n")) {
+    static void parseDiagnostics(Kind kind, String output, String srcName, List<Diag> out) {
+        // A progress message like "Root..." may precede the file name without whitespace.
+        Pattern sourceLine = Pattern.compile(Pattern.quote(srcName)
+                + ":(\\d+)(?:[:.](\\d+))?(?:-[\\d.]+)?:?\\s*(.*)$");
+        String previous = "";
+        for (String raw : output.split("\\R")) {
             String line = raw.strip();
             if (line.isEmpty()) continue;
-
-            if (kind == Kind.CG3) {
-                Matcher cg = CG_LINE.matcher(line);
-                if (cg.find()) {
-                    Diag.Severity sev = cg.group(1).equalsIgnoreCase("warning")
-                            ? Diag.Severity.WARNING : Diag.Severity.ERROR;
-                    out.add(new Diag(sev, parseInt(cg.group(2)), 0,
-                            trimMsg(cg.group(3), line)));
-                    continue;
-                }
+            Matcher twol = TWOL_LINE.matcher(line);
+            Matcher cg = CG_LINE.matcher(line);
+            Matcher where = sourceLine.matcher(line);
+            if (kind == Kind.TWOL && twol.matches()) {
+                // A later "Exception ... parser.yy on line: 541" names the compiler's own source.
+                String message = previous.isEmpty() ? line : (previous + " " + twol.group(2)).strip();
+                out.add(new Diag(Diag.Severity.ERROR, parseInt(twol.group(1)), 0, message));
+            } else if (kind == Kind.CG3 && cg.find()) {
+                out.add(new Diag(cg.group(1).equalsIgnoreCase("warning")
+                        ? Diag.Severity.WARNING : Diag.Severity.ERROR, parseInt(cg.group(2)), 0, line));
+            } else if (where.find()) {
+                var severity = line.toLowerCase(java.util.Locale.ROOT).contains("warning")
+                        ? Diag.Severity.WARNING : Diag.Severity.ERROR;
+                out.add(new Diag(severity, parseInt(where.group(1)), parseInt(where.group(2)),
+                        where.group(3).isBlank() ? line : where.group(3).strip()));
             }
-            Matcher m = LINE_COL.matcher(line);
-            if (m.find()) {
-                // Only accept matches whose file part looks like our source (or a
-                // bare line number form), to avoid matching ratios/timestamps.
-                String file = m.group(1);
-                if (file.equals(srcName) || file.endsWith("." + extOf(kind))
-                        || file.contains("apertium-tier2-")) {
-                    Diag.Severity sev = line.toLowerCase().contains("warning")
-                            ? Diag.Severity.WARNING : Diag.Severity.ERROR;
-                    out.add(new Diag(sev, parseInt(m.group(2)),
-                            parseInt(m.group(3)), trimMsg(m.group(4), line)));
-                }
-            }
+            previous = line;
         }
-    }
-
-    private static String extOf(Kind kind) {
-        switch (kind) {
-            case LEXC: return "lexc";
-            case TWOL: return "twol";
-            case CG3:  return "rlx";
-            default:   return "";
-        }
-    }
-
-    private static String trimMsg(String msg, String fallback) {
-        if (msg == null || msg.isBlank()) return fallback;
-        return msg.strip();
     }
 
     private static int parseInt(String s) {
@@ -215,32 +197,4 @@ public final class CompilerRunner {
     }
 
     // --- binary resolution -------------------------------------------------
-
-    private static String resolve(String tool, String overrideDir) {
-        if (tool == null) return null;
-        if (overrideDir != null && !overrideDir.isBlank()) {
-            File f = new File(overrideDir, tool);
-            if (f.canExecute()) return f.getAbsolutePath();
-        }
-        String path = System.getenv("PATH");
-        if (path != null) {
-            for (String dir : path.split(File.pathSeparator)) {
-                File f = new File(dir, tool);
-                if (f.canExecute()) return f.getAbsolutePath();
-            }
-        }
-        for (String dir : new String[]{"/usr/local/bin", "/usr/bin",
-                "/opt/homebrew/bin", "/opt/local/bin"}) {
-            File f = new File(dir, tool);
-            if (f.canExecute()) return f.getAbsolutePath();
-        }
-        return null;
-    }
-
-    private static void deleteRecursively(File f) {
-        File[] kids = f.listFiles();
-        if (kids != null) for (File k : kids) deleteRecursively(k);
-        //noinspection ResultOfMethodCallIgnored
-        f.delete();
-    }
 }

@@ -1,0 +1,3 @@
+LIST N = nom ;
+LIST Unknown = what ;
+SELECT (nom) ;

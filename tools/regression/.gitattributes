@@ -1,0 +1,5 @@
+samples/crlf/test.lexc -text
+samples/quick/test.lexc -text
+samples/split/part.lexc -text
+samples/guard/part.lexc -text
+samples/targets/*-part.lexc -text

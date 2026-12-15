@@ -1,0 +1,7 @@
+LEXICON Root
+Noun:cat Noun ;
+dog:dog Other ;
+LEXICON Noun
+n:n # ;
+LEXICON Other
+x:x # ;

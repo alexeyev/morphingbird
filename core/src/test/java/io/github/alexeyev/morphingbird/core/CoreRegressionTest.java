@@ -16,7 +16,7 @@ import java.util.List;
 public final class CoreRegressionTest {
 
     private static int failures = 0;
-    static final String DIR = "/home/claude/kir-buildtest/";
+    static final String DIR = System.getProperty("kir.dir", "apertium-kir") + java.io.File.separator;
 
     public static void main(String[] args) throws Exception {
         String lexc = read(DIR + "apertium-kir.kir.lexc");

@@ -17,6 +17,7 @@ public final class UdxLexer extends LexerBase {
     private CharSequence buf;
     private int start, end, pos, tokStart, tokEnd;
     private IElementType tokType;
+    private int tokenColumn;
     private int column;   // 0-based column index on the current line
 
     @Override
@@ -30,6 +31,7 @@ public final class UdxLexer extends LexerBase {
     private char at(int i) { return i < end ? buf.charAt(i) : '\0'; }
 
     private void nextToken() {
+        tokenColumn = column;
         tokStart = pos;
         if (pos >= end) { tokType = null; tokEnd = pos; return; }
         char c = at(pos);
@@ -111,7 +113,7 @@ public final class UdxLexer extends LexerBase {
     @Override public int getState() {
         // Encode the current column so IntelliJ can restart lexing mid-document
         // without losing column context (clamped to a small range).
-        return Math.min(column, 15);
+        return Math.min(tokenColumn, 15);
     }
     @Override public IElementType getTokenType() { return tokType; }
     @Override public int getTokenStart() { return tokStart; }

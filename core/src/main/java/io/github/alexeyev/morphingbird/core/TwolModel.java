@@ -2,6 +2,7 @@ package io.github.alexeyev.morphingbird.core;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.regex.Pattern;
 
 /**
  * A lenient scanner + lightweight model extractor for apertium twol
@@ -57,7 +58,10 @@ public final class TwolModel {
         }
     }
 
+    public record Center(String archiphoneme, int start, int end, String rule) {}
+    public final List<Center> centers = new ArrayList<>();
     public final List<Resolved> resolvedArchiphonemes = new ArrayList<>();
+    public final List<LexcModel.SymbolRef> nameRefs = new ArrayList<>();
     public final List<Named> sets = new ArrayList<>();
     public final List<Named> definitions = new ArrayList<>();
     public final List<Rule> rules = new ArrayList<>();
@@ -71,6 +75,7 @@ public final class TwolModel {
         int len = src.length();
         int pos = 0;
         Section section = Section.NONE;
+        int rulesStart = -1;
         boolean atLineStart = true;
 
         while (pos < len) {
@@ -93,27 +98,38 @@ public final class TwolModel {
                 Section sec = sectionFor(word);
                 if (sec != Section.NONE) {
                     section = sec;
+                    if (sec == Section.RULES && rulesStart < 0) rulesStart = pos;
                     atLineStart = false;
                     continue;
                 }
                 // Not a section keyword: in Sets/Definitions a leading word is a
                 // declaration name if followed (after ws) by '='.
+                boolean declaration = false;
                 if (section == Section.SETS || section == Section.DEFINITIONS) {
                     int save = pos;
                     int q = pos;
                     while (q < len && (src.charAt(q) == ' ' || src.charAt(q) == '\t')) q++;
                     if (q < len && src.charAt(q) == '=') {
+                        declaration = true;
                         Named n = new Named(word, s, save);
                         if (section == Section.SETS) m.sets.add(n);
                         else m.definitions.add(n);
                     }
                 }
+                if (!declaration && section != Section.ALPHABET && section != Section.NONE)
+                    m.nameRefs.add(new LexcModel.SymbolRef(word, s, pos));
                 atLineStart = false;
                 continue;
             }
             atLineStart = false;
+            if (section != Section.ALPHABET && section != Section.NONE && Character.isLetter(c)) {
+                int s = pos++;
+                while (pos < len && (Character.isLetterOrDigit(src.charAt(pos)) || src.charAt(pos) == '_')) pos++;
+                m.nameRefs.add(new LexcModel.SymbolRef(src.substring(s, pos), s, pos));
+                continue;
+            }
 
-            // Named rule: "..." (only inside Rules, but accept anywhere).
+            // Rule titles and quoted text.
             if (c == '"') {
                 int s = pos; pos++;
                 StringBuilder sb = new StringBuilder();
@@ -122,7 +138,7 @@ public final class TwolModel {
                     sb.append(src.charAt(pos)); pos++;
                 }
                 if (pos < len && src.charAt(pos) == '"') pos++;
-                m.rules.add(new Rule(sb.toString(), s, pos));
+                if (section == Section.RULES) m.rules.add(new Rule(sb.toString(), s, pos));
                 continue;
             }
 
@@ -152,7 +168,68 @@ public final class TwolModel {
 
             pos++;
         }
+        if (rulesStart >= 0) m.indexCenters(src, rulesStart);
         return m;
+    }
+
+    private static final Pattern ARROW = Pattern.compile("<<=>>|<=>|/<=|=>|<=");
+    private static final Pattern PAIR = Pattern.compile("([\\p{L}_][\\p{L}\\p{N}_]*)\\s*:");
+    private static final Pattern BINDING = Pattern.compile("([\\p{L}_][\\p{L}\\p{N}_]*)\\s+in\\s*\\(([^)]*)\\)");
+
+    // Preserve offsets while hiding escaped punctuation, comments and rule titles.
+    // Only symbols on the lexical side of the centre and their 'where' bindings
+    // count. In particular, a context mentioning the symbol is not a target.
+    private void indexCenters(String src, int start) {
+        char[] masked = src.toCharArray();
+        for (int i = start; i < masked.length; i++) {
+            char c = masked[i];
+            if (c == '%' && i + 1 < masked.length) {
+                masked[i] = masked[i+1] = '~';
+                i++;
+            } else if (c == '!' || c == '"') {
+                masked[i] = c == '"' ? ';' : ' ';
+                while (i + 1 < masked.length && masked[i+1] != '\n') {
+                    char d = masked[++i];
+                    masked[i] = ' ';
+                    if (c == '"' && d == '"') break;
+                }
+            }
+        }
+        String code = new String(masked);
+        var arrows = ARROW.matcher(code).region(start, code.length());
+        int title = -1;
+        while (arrows.find()) {
+            while (title + 1 < rules.size() && rules.get(title + 1).start < arrows.start()) title++;
+            String rule = title < 0 ? "" : rules.get(title).name;
+            int left = Math.max(start, code.lastIndexOf(';', arrows.start()) + 1);
+            collectCenters(code, left, arrows.start(), rule);
+            var pairs = PAIR.matcher(code).region(left, arrows.start());
+            if (!pairs.find()) continue;
+            int next = title + 1 < rules.size() ? rules.get(title + 1).start : code.length();
+            var following = ARROW.matcher(code).region(arrows.end(), next);
+            if (following.find()) next = following.start();
+            var bindings = BINDING.matcher(code).region(arrows.end(), next);
+            while (bindings.find()) {
+                pairs.reset().region(left, arrows.start());
+                while (pairs.find()) {
+                    if (pairs.group(1).equals(bindings.group(1))) {
+                        collectCenters(code, bindings.start(2), bindings.end(2), rule);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    private void collectCenters(String code, int start, int end, String rule) {
+        for (var ref : archiphonemeRefs) {
+            if (ref.start < start) continue;
+            if (ref.end > end) break;
+            int prev = ref.start - 1;
+            while (prev >= start && Character.isWhitespace(code.charAt(prev))) prev--;
+            if (prev >= start && code.charAt(prev) == ':') continue;
+            centers.add(new Center(ref.canonical, ref.start, ref.end, rule));
+        }
     }
 
     private static Section sectionFor(String word) {

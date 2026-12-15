@@ -15,7 +15,7 @@ import org.jetbrains.annotations.Nullable;
  * word index using the tested {@link LexcLexer}: identifiers (LEXICON names /
  * continuation classes), tags and archiphonemes are treated as "code" words, and
  * comments as comment words. With the references from
- * {@link MorphingbirdReferenceContributor} in place, the platform then resolves and
+ * {@link MorphingbirdReferencesSearch} in place, the platform then resolves and
  * lists usages.
  */
 public final class MorphingbirdFindUsagesProvider implements FindUsagesProvider {

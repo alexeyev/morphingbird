@@ -1,0 +1,46 @@
+{
+  "junit.jar": {
+    "url": "https://repo.maven.apache.org/maven2/org/junit/platform/junit-platform-console-standalone/1.10.2/junit-platform-console-standalone-1.10.2.jar",
+    "sha256": "a1de557821293ce903c213c694165fff532cf92081bac4238b9e05b35f04f43f"
+  },
+  "assertj.jar": {
+    "url": "https://repo.maven.apache.org/maven2/org/assertj/assertj-core/4.0.0-M1/assertj-core-4.0.0-M1.jar",
+    "sha256": "03852ab5b4419c1b0b3689930cdc1ac4f0c437a0c8094a900370dcb170cfbb46"
+  },
+  "codeowners-runtime-resolver.jar": {
+    "url": "https://www.jetbrains.com/intellij-repository/releases/com/jetbrains/intellij/codeowners/codeowners-runtime-resolver/263.8311.190/codeowners-runtime-resolver-263.8311.190.jar",
+    "sha256": "29625f4b22d1d9cfd0a8eb33a9ef9029f157edcfd1c79ac8986accccf2ffedec"
+  },
+  "java-rt.jar": {
+    "url": "https://www.jetbrains.com/intellij-repository/releases/com/jetbrains/intellij/java/java-rt/263.8311.190/java-rt-263.8311.190.jar",
+    "sha256": "9b6dff62afa45bf328f545143d2e37aeae9d73067662cbc75a561f39434b4371"
+  },
+  "test-framework-common.jar": {
+    "url": "https://www.jetbrains.com/intellij-repository/releases/com/jetbrains/intellij/platform/test-framework-common/263.8311.190/test-framework-common-263.8311.190.jar",
+    "sha256": "032824404e6d9db79b503907649d328c66dddd7eeb1bc84974eeb6135c15bde5"
+  },
+  "test-framework-core.jar": {
+    "url": "https://www.jetbrains.com/intellij-repository/releases/com/jetbrains/intellij/platform/test-framework-core/263.8311.190/test-framework-core-263.8311.190.jar",
+    "sha256": "8f3b72277016debc9cfcaa56c1c096893fe2153621aad8e272d7009e0f5c3806"
+  },
+  "test-framework-eel-java.jar": {
+    "url": "https://www.jetbrains.com/intellij-repository/releases/com/jetbrains/intellij/platform/test-framework-eel-java/263.8311.190/test-framework-eel-java-263.8311.190.jar",
+    "sha256": "fea0153c052094dde93d7cb31f76a4da5f756837f1a4366960952f23f546c541"
+  },
+  "test-framework-junit5.jar": {
+    "url": "https://www.jetbrains.com/intellij-repository/releases/com/jetbrains/intellij/platform/test-framework-junit5/263.8311.190/test-framework-junit5-263.8311.190.jar",
+    "sha256": "c372fe95f3572fb8b711d524e3cb2d791517774167856f0669660a1d61dacaf2"
+  },
+  "test-framework-team-city.jar": {
+    "url": "https://www.jetbrains.com/intellij-repository/releases/com/jetbrains/intellij/platform/test-framework-team-city/263.8311.190/test-framework-team-city-263.8311.190.jar",
+    "sha256": "c38d812e58e7f57e919f30e53464d074466e6da75bfe2eca73f31ff5bb7ac49e"
+  },
+  "test-framework.jar": {
+    "url": "https://www.jetbrains.com/intellij-repository/releases/com/jetbrains/intellij/platform/test-framework/263.8311.190/test-framework-263.8311.190.jar",
+    "sha256": "18d350d8d2786c8989fb5e514fbe771434be998d4d58e935146b7707f71b6e33"
+  },
+  "tests-bootstrap.jar": {
+    "url": "https://www.jetbrains.com/intellij-repository/releases/com/jetbrains/intellij/tools/tests-bootstrap/263.8311.190/tests-bootstrap-263.8311.190.jar",
+    "sha256": "7c71de9b76fc6569c95bda0e93f15195d56e1cf94514d0c14e565f4cecfaa74f"
+  }
+}
