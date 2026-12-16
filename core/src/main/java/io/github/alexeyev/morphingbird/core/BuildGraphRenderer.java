@@ -76,7 +76,7 @@ public final class BuildGraphRenderer {
     /** Tips including test-suite awareness when a parsed {@link TestSuiteModel} is given. */
     public static List<String> tips(BuildGraphModel g, List<String> realSources,
                                     TestSuiteModel suite) {
-        List<String> tips = new ArrayList<>();
+        List<String> tips = new ArrayList<>(g.notes);
 
         int modes = g.modePipelines.size();
         var tools = g.tools();
@@ -92,8 +92,7 @@ public final class BuildGraphRenderer {
         boolean lttoolbox = tools.contains("lt-comp") || tools.contains("lt-proc");
         boolean cg = tools.contains("cg-comp");
         if (hfst && lttoolbox) {
-            tips.add("It uses both FST toolkits: HFST (hfst-lexc / hfst-twolc) for the "
-                    + "morphology and lttoolbox (lt-comp) for the dictionary side.");
+            tips.add("This module uses HFST and lttoolbox. Follow each output to its runtime mode.");
         } else if (hfst) {
             tips.add("Morphology is built with HFST (hfst-lexc compiles the lexicon, "
                     + "hfst-twolc the two-level rules).");
@@ -129,9 +128,8 @@ public final class BuildGraphRenderer {
                 boolean known = g.nodes.containsKey(id);
                 boolean consumed = g.edges.stream().anyMatch(e -> e.from.equals(id));
                 if (known && !consumed) {
-                    tips.add("Heads-up: `" + src + "` doesn't appear to feed any build "
-                            + "rule — it may be unused, or built by a rule Morphingbird "
-                            + "couldn't parse.");
+                    tips.add("Heads-up — `" + src + "` has no link in the parsed rules for this module. "
+                            + "Check included files or custom recipes.");
                 }
             }
         }
@@ -139,9 +137,8 @@ public final class BuildGraphRenderer {
         // Test suite awareness.
         if (suite != null && !suite.tests.isEmpty()) {
             int n = suite.tests.size();
-            tips.add("The module has " + n + " regtest" + (n == 1 ? "" : "s")
-                    + " in `test/tests.json` (run them with `apertium-regtest test`); "
-                    + "each feeds an input file through one of the modes above.");
+            tips.add("The module defines " + n + " regression test group" + (n == 1 ? "" : "s")
+                    + " in `test/tests.json`. Run them with `apertium-regtest test`.");
         }
 
         if (tips.isEmpty()) {
@@ -171,12 +168,13 @@ public final class BuildGraphRenderer {
         StringBuilder sb = new StringBuilder("n");
         for (int i = 0; i < id.length(); i++) {
             char c = id.charAt(i);
-            sb.append(Character.isLetterOrDigit(c) ? c : '_');
+            if (Character.isLetterOrDigit(c)) sb.append(c);
+            else sb.append('_').append((int)c).append('_');
         }
         return sb.toString();
     }
 
     private static String escape(String s) {
-        return s.replace("\"", "&quot;");
+        return s.replace("&","&amp;").replace("<","&lt;").replace(">","&gt;").replace("\"", "&quot;");
     }
 }

@@ -47,7 +47,7 @@ public final class MorphingbirdRunSettingsEditor
                     }
                 });
         binary.addBrowseFolderListener(project,
-                FileChooserDescriptorFactory.createSingleFileDescriptor()
+                FileChooserDescriptorFactory.createSingleFileNoJarsDescriptor()
                         .withTitle("Apertium Binary")
                         .withDescription("Leave empty to auto-detect on PATH"));
 

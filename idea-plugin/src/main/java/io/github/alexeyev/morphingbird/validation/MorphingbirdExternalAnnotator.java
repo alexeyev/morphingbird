@@ -55,6 +55,7 @@ public final class MorphingbirdExternalAnnotator
 
     @Override
     public @Nullable Info collectInformation(@org.jetbrains.annotations.NotNull PsiFile file) {
+        if (!CompilerChecksAction.enabled(file.getProject())) return null;
         VirtualFile vf = file.getVirtualFile();
         if (vf == null) return null;
         CompilerRunner.Kind kind = CompilerRunner.kindForFile(vf.getName());
@@ -75,7 +76,8 @@ public final class MorphingbirdExternalAnnotator
     @Override
     public void apply(@org.jetbrains.annotations.NotNull PsiFile file, Diags annotationResult,
                       @org.jetbrains.annotations.NotNull AnnotationHolder holder) {
-        if (annotationResult == null || !annotationResult.result.toolAvailable) return;
+        if (annotationResult == null || !annotationResult.result.toolAvailable
+                || !CompilerChecksAction.enabled(file.getProject())) return;
         VirtualFile vf = file.getVirtualFile();
         if (vf == null) return;
         Document doc = FileDocumentManager.getInstance().getDocument(vf);

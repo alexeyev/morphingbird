@@ -36,7 +36,10 @@ public final class SymbolTokenType extends IElementType implements ILeafElementT
 
         String key() {
             String raw = getText().trim();
-            if (kind == Kind.NAMED) return raw.replaceFirst("^@+", "");
+            if (kind == Kind.NAMED) {
+                if (getLanguage() == io.github.alexeyev.morphingbird.cg3.Cg3Language.INSTANCE) return raw;
+                return raw.replaceFirst("^@+", "");
+            }
             if (kind == Kind.CONTINUATION) return raw;
             StringBuilder s = new StringBuilder();
             for (int i = 0; i < raw.length(); i++) {

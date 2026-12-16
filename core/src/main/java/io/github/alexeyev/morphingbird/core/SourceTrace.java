@@ -13,11 +13,12 @@ public final class SourceTrace {
     public record Route(String path, String intermediate) {}
     private record State(String lexicon, int offset) {}
     private static final Pattern ARCH = Pattern.compile("\\{[^{}\\s]+}");
+    private static final Pattern LINE = Pattern.compile("\\(L(\\d+)\\) → ");
     private static final int MAX_ROUTES = 12;
 
     public static List<Route> routes(String source, String analysis, Runnable cancel) {
         var graph = new LinkedHashMap<String, List<LexcModel.Entry>>();
-        for (var lex : LexcParser.parse(source).lexicons)
+        for (var lex : LexcParser.parse(source, cancel).lexicons)
             graph.computeIfAbsent(lex.name, k -> new ArrayList<>()).addAll(lex.entries);
         var result = new ArrayList<Route>();
         List<Integer> starts = new ArrayList<>(List.of(0));
@@ -54,7 +55,7 @@ public final class SourceTrace {
         return List.copyOf(result);
     }
 
-    private static int separator(String raw) {
+    static int separator(String raw) {
         int colon = -1;
         for (int i = 0; i < raw.length(); i++) {
             char c = raw.charAt(i);
@@ -65,7 +66,7 @@ public final class SourceTrace {
         return colon;
     }
 
-    private static String decode(String text) {
+    static String decode(String text) {
         if (text.equals("0")) return "";
         var out = new StringBuilder();
         for (int i = 0; i < text.length(); i++) {
@@ -77,9 +78,52 @@ public final class SourceTrace {
 
     public static String explain(String analysis, String surface, String lexc, String twol,
                                  Path compiledRules, Runnable cancel) throws InterruptedException {
+        return explain(analysis, surface, lexc, twol, compiledRules, Map.of(), cancel);
+    }
+
+    public static String explain(String analysis, String surface, String lexc, String twol,
+                                 Path compiledRules, Map<String,List<String>> filters,
+                                 Runnable cancel) throws InterruptedException {
+        StringBuilder out = new StringBuilder(analysis).append(" → ").append(surface).append("\n\n");
+        if (!filters.isEmpty()) {
+            // grep acts on entire physical lines, including the comment after the semicolon.
+            // Preserve line numbers and run the same bounded traversal on the surviving entries.
+            var filtered = new StringBuilder(lexc.length());
+            int n = 0;
+            Map<Integer, String> dropped = new LinkedHashMap<>();
+            for (int start = 0; start < lexc.length();) {
+                if ((n++ & 511) == 0) cancel.run();
+                int end = lexc.indexOf('\n', start);
+                if (end < 0) end = lexc.length();
+                String line = lexc.substring(start, end);
+                for (var step : filters.entrySet()) {
+                    for (String literal : step.getValue()) if (line.contains(literal)) {
+                        dropped.putIfAbsent(n, step.getKey() + " excludes L" + n + " containing " + literal);
+                    }
+                }
+                if (!dropped.containsKey(n)) filtered.append(line);
+                filtered.append('\n');
+                start = end + 1;
+            }
+            if (!dropped.isEmpty()) {
+                var reasons = new LinkedHashSet<String>();
+                for (Route raw : routes(lexc, analysis, cancel)) {
+                    var lines = LINE.matcher(raw.path());
+                    while (lines.find()) {
+                        String reason = dropped.get(Integer.parseInt(lines.group(1)));
+                        if (reason != null) reasons.add(reason);
+                    }
+                }
+                if (!reasons.isEmpty()) {
+                    out.append("Build filters removed candidate entries\n");
+                    reasons.forEach(reason -> out.append("  ").append(reason).append('\n'));
+                    out.append('\n');
+                }
+                lexc = filtered.toString();
+            }
+        }
         var matches = routes(lexc, analysis, cancel);
-        StringBuilder out = new StringBuilder(analysis).append(" → ").append(surface)
-                .append("\n\nCandidate paths through the current lexc source\n");
+        out.append("Candidate paths through the current lexc source\n");
         if (matches.isEmpty()) return out.append("No literal path found within the search limit. ")
                 .append("Check the selected source, flags, regular expressions and split lexicons.").toString();
         Set<String> forms = new LinkedHashSet<>();
@@ -88,7 +132,7 @@ public final class SourceTrace {
             forms.add(r.intermediate());
         }
         if (matches.size() == MAX_ROUTES) out.append("Showing the first 12 paths.\n");
-        var rules = TwolModel.parse(twol);
+        var rules = TwolModel.parse(twol, cancel);
         Set<String> symbols = new LinkedHashSet<>();
         for (String form : forms) ARCH.matcher(form).results().forEach(m -> symbols.add(m.group()));
         if (!twol.isEmpty() && !symbols.isEmpty()) {

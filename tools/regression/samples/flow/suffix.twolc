@@ -1,0 +1,12 @@
+Alphabet
+t a x y ;
+Sets
+Vowel = a ;
+Stop = t ;
+Rules
+"First variant"
+x:y <= t _ ;
+"Second variant"
+x:x <= t _ ;
+"Neither"
+x:y => [ Vowel & Stop ] _ ;

@@ -24,6 +24,9 @@ import java.util.regex.Pattern;
  */
 public final class TwolModel {
 
+    String coverage = "No Rules section found.";
+    List<TwolChecks.Finding> findings = List.of();
+
     public enum Section { NONE, ALPHABET, SETS, DEFINITIONS, RULES }
 
     /** A symbol used in the Alphabet, with the canonical archiphoneme if any. */
@@ -71,6 +74,10 @@ public final class TwolModel {
     // --- parsing -----------------------------------------------------------
 
     public static TwolModel parse(String src) {
+        return parse(src, () -> {});
+    }
+
+    public static TwolModel parse(String src, Runnable cancel) {
         TwolModel m = new TwolModel();
         int len = src.length();
         int pos = 0;
@@ -168,7 +175,10 @@ public final class TwolModel {
 
             pos++;
         }
-        if (rulesStart >= 0) m.indexCenters(src, rulesStart);
+        if (rulesStart >= 0) {
+            m.indexCenters(src, rulesStart, cancel);
+            m.findings = TwolChecks.analyze(src, rulesStart, m, cancel);
+        }
         return m;
     }
 
@@ -179,7 +189,7 @@ public final class TwolModel {
     // Preserve offsets while hiding escaped punctuation, comments and rule titles.
     // Only symbols on the lexical side of the centre and their 'where' bindings
     // count. In particular, a context mentioning the symbol is not a target.
-    private void indexCenters(String src, int start) {
+    private void indexCenters(String src, int start, Runnable cancel) {
         char[] masked = src.toCharArray();
         for (int i = start; i < masked.length; i++) {
             char c = masked[i];
@@ -199,6 +209,7 @@ public final class TwolModel {
         var arrows = ARROW.matcher(code).region(start, code.length());
         int title = -1;
         while (arrows.find()) {
+            cancel.run();
             while (title + 1 < rules.size() && rules.get(title + 1).start < arrows.start()) title++;
             String rule = title < 0 ? "" : rules.get(title).name;
             int left = Math.max(start, code.lastIndexOf(';', arrows.start()) + 1);
@@ -222,8 +233,14 @@ public final class TwolModel {
     }
 
     private void collectCenters(String code, int start, int end, String rule) {
-        for (var ref : archiphonemeRefs) {
-            if (ref.start < start) continue;
+        int first = 0, hi = archiphonemeRefs.size();
+        while (first < hi) {
+            int mid = (first + hi) >>> 1;
+            if (archiphonemeRefs.get(mid).start < start) first = mid + 1;
+            else hi = mid;
+        }
+        for (int k = first; k < archiphonemeRefs.size(); k++) {
+            var ref = archiphonemeRefs.get(k);
             if (ref.end > end) break;
             int prev = ref.start - 1;
             while (prev >= start && Character.isWhitespace(code.charAt(prev))) prev--;

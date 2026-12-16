@@ -18,43 +18,42 @@ import java.util.List;
  */
 public final class LexcParser {
 
-    private final List<LexcToken> toks;
-    private int i;
+    private final java.util.function.Supplier<LexcToken> next;
+    private final Runnable cancel;
+    private LexcToken token;
+    private int consumed, previousEnd;
+    private boolean finished;
 
-    private LexcParser(List<LexcToken> toks) {
-        this.toks = toks;
-        this.i = 0;
+    private LexcParser(java.util.function.Supplier<LexcToken> next, Runnable cancel) {
+        this.next = next;
+        this.cancel = cancel;
+        token = next.get();
     }
 
     public static LexcModel parse(String source) {
-        return new LexcParser(LexcScanner.tokenize(source)).parseFile();
+        return parse(source, () -> {});
+    }
+
+    /** Stream tokens so a single edit need not retain the entire token list. */
+    public static LexcModel parse(String source, Runnable cancel) {
+        return new LexcParser(new LexcScanner(source)::next, cancel).parseFile();
     }
 
     public static LexcModel parseTokens(List<LexcToken> toks) {
-        return new LexcParser(toks).parseFile();
+        var iterator = toks.iterator();
+        return new LexcParser(iterator::next, () -> {}).parseFile();
     }
 
-    private LexcToken peek() {
-        return toks.get(Math.min(i, toks.size() - 1));
+    private LexcToken peek() { return token; }
+
+    private void advance() {
+        if (atEof()) return;
+        if ((consumed++ & 2047) == 0) cancel.run();
+        previousEnd = token.end;
+        token = next.get();
     }
 
-    private LexcToken advance() {
-        LexcToken t = peek();
-        if (i < toks.size() - 1) i++;
-        return t;
-    }
-
-    private boolean atEof() {
-        return peek().kind == LexcToken.Kind.EOF;
-    }
-
-    /** End offset of the most recently consumed token (0 if none). */
-    private int prevEnd() {
-        int idx = i - 1;
-        if (idx < 0) idx = 0;
-        if (idx >= toks.size()) idx = toks.size() - 1;
-        return toks.get(idx).end;
-    }
+    private boolean atEof() { return token.kind == LexcToken.Kind.EOF; }
 
     private void skipTrivia() {
         while (!atEof()) {
@@ -69,7 +68,7 @@ public final class LexcParser {
 
     private LexcModel parseFile() {
         LexcModel m = new LexcModel();
-        while (!atEof()) {
+        while (!finished && !atEof()) {
             skipTrivia();
             if (atEof()) break;
             LexcToken t = peek();
@@ -94,7 +93,7 @@ public final class LexcParser {
         // Default insertion point = just after the Multichar_Symbols keyword
         // (the keyword token was just consumed by the caller).
         if (m.multicharInsertOffset < 0) {
-            m.multicharInsertOffset = prevEnd();
+            m.multicharInsertOffset = previousEnd;
         }
         while (!atEof()) {
             skipTrivia();
@@ -117,7 +116,9 @@ public final class LexcParser {
             } else if (t.kind == LexcToken.Kind.EOF) {
                 return;
             } else {
-                advance();  // other punctuation in the block, skip
+                if (t.kind == LexcToken.Kind.IDENTIFIER && t.text.startsWith("@")
+                        && FlagOperation.parse(t.text, t.start) != null) m.declaredFlags.add(t.text);
+                advance();
             }
         }
     }
@@ -127,7 +128,7 @@ public final class LexcParser {
         skipTrivia();
         LexcToken nameTok = peek();
         if (nameTok.kind != LexcToken.Kind.IDENTIFIER) {
-            // Malformed header; bail to file level.
+            m.complete = false;
             return;
         }
         advance();
@@ -146,6 +147,7 @@ public final class LexcParser {
                 return;
             }
             parseEntry(m, lex);
+            if (finished) return;
         }
     }
 
@@ -160,11 +162,28 @@ public final class LexcParser {
         e.lineStart = start;
 
         LexcToken lastIdent = null;     // candidate continuation class
-        boolean sawColon = false;
+        List<LexcToken> flagTokens = null;
+        LexcToken colon = null;
+        boolean closed = false;
+
+        // At an entry boundary, END alone on the line terminates the grammar.
+        // Keep END as a regular identifier in "END ;", "END:... # ;" etc.
+        if (peek().kind == LexcToken.Kind.IDENTIFIER && peek().text.equals("END")) {
+            lastIdent = peek();
+            advance();
+            if (peek().kind == LexcToken.Kind.WHITESPACE
+                    && peek().text.indexOf('\n') < 0 && peek().text.indexOf('\r') < 0) advance();
+            if (atEof() || peek().kind == LexcToken.Kind.COMMENT
+                    || peek().kind == LexcToken.Kind.WHITESPACE) {
+                finished = true;
+                return;
+            }
+        }
 
         while (!atEof()) {
             LexcToken t = peek();
             if (t.kind == LexcToken.Kind.SEMICOLON) {
+                closed = true;
                 e.lineEnd = t.end;
                 advance();
                 break;
@@ -184,13 +203,19 @@ public final class LexcParser {
             }
             switch (t.kind) {
                 case COLON:
-                    sawColon = true;
+                    colon = t;
+                    if (flagTokens != null) flagTokens.add(t);
                     lastIdent = null;   // reset: continuation is after the lower side
                     break;
                 case IDENTIFIER:
                     // '#' is lexc's special end-of-word continuation, not a
                     // user LEXICON; record it as a continuation but mark it as
                     // the built-in terminator so resolution never flags it.
+                    if (flagTokens == null && (t.text.indexOf('@') >= 0 || t.text.startsWith("<"))) {
+                        flagTokens = new java.util.ArrayList<>();
+                        if (colon != null) flagTokens.add(colon);
+                    }
+                    if (flagTokens != null) flagTokens.add(t);
                     lastIdent = t;
                     break;
                 case TAG:
@@ -207,7 +232,9 @@ public final class LexcParser {
         }
 
         // The continuation class is the last bare IDENTIFIER before ';'.
+        if (!closed || lastIdent == null) m.complete = false;
         if (lastIdent != null) {
+            if (flagTokens != null) e.flags = FlagOperation.read(flagTokens);
             e.continuation = lastIdent.text;
             e.continuationStart = lastIdent.start;
             e.continuationEnd = lastIdent.end;

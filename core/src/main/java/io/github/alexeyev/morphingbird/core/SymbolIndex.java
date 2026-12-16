@@ -1,7 +1,7 @@
 package io.github.alexeyev.morphingbird.core;
 
 import java.util.ArrayList;
-import java.util.ArrayDeque;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -49,7 +49,12 @@ public final class SymbolIndex {
     private final Map<String, List<Loc>> ruleCenters = new TreeMap<>();
     private final Map<Loc, List<ContRef>> edges = new LinkedHashMap<>();
     private final Set<String> roots = new LinkedHashSet<>();
-    private volatile List<Diagnostic> diagnostics;
+    private record Checks(List<Diagnostic> all, Map<String, List<Diagnostic>> byFile, LexcFlow flow) {}
+    private volatile Checks diagnostics;
+    private final Set<String> unfinished = new HashSet<>();
+    private final Map<String, Set<String>> declaredFlags = new LinkedHashMap<>();
+    private final Map<String, String> twolCoverage = new LinkedHashMap<>();
+    private final Map<String, List<TwolChecks.Finding>> twolFindings = new LinkedHashMap<>();
     private final Map<String, Map<Integer, String>> lexiconSites = new LinkedHashMap<>();
     private final Map<String, Set<String>> units = new LinkedHashMap<>();
     private final Set<String> sharedInputs = new HashSet<>();
@@ -72,7 +77,20 @@ public final class SymbolIndex {
     public static final class ContRef {
         public final String name;
         public final Loc loc;
-        public ContRef(String name, Loc loc) { this.name = name; this.loc = loc; }
+        final int start, end;
+        final List<FlagOperation> flags;
+        final List<LexcModel.SymbolRef> tags;
+
+        public ContRef(String name, Loc loc) { this(name, loc, null); }
+        private ContRef(String name, Loc loc, LexcModel.Entry entry) {
+            this.name = name;
+            this.loc = loc;
+            start = entry == null ? loc.start : entry.lineStart;
+            end = entry == null ? loc.end : entry.lineEnd;
+            flags = entry == null ? List.of() : entry.flags;
+            tags = entry == null ? List.of() : List.copyOf(entry.tags);
+        }
+        Loc entry() { return new Loc(loc.file, start, end); }
     }
 
     // --- ingestion ---------------------------------------------------------
@@ -80,6 +98,8 @@ public final class SymbolIndex {
     /** Adds a parsed lexc file's contributions to the graph. */
     public void addLexc(String file, LexcModel m) {
         diagnostics = null;
+        if (!m.complete) unfinished.add(file);
+        declaredFlags.put(file, Set.copyOf(m.declaredFlags));
         var sites = lexiconSites.computeIfAbsent(file, key -> new java.util.HashMap<>());
         if (m.multicharInsertOffset >= 0) {
             multicharInsert.put(file, m.multicharInsertOffset);
@@ -106,7 +126,7 @@ public final class SymbolIndex {
                 if (e.continuation != null) {
                     Loc loc = new Loc(file, e.continuationStart, e.continuationEnd);
                     sites.put(loc.start, e.continuation);
-                    ContRef edge = new ContRef(e.continuation, loc);
+                    ContRef edge = new ContRef(e.continuation, loc, e);
                     continuationRefs.add(edge);
                     outgoing.add(edge);
                     add(lexiconUses, e.continuation, loc);
@@ -119,6 +139,8 @@ public final class SymbolIndex {
     public void addTwol(String file, TwolModel m) {
         for (var ref : m.nameRefs) add(namedUses, ref.canonical, new Loc(file, ref.start, ref.end));
         diagnostics = null;
+        twolFindings.put(file, m.findings);
+        twolCoverage.put(file, m.coverage);
         for (TwolModel.Center r : m.centers) {
             add(ruleCenters, r.archiphoneme(), new Loc(file, r.start(), r.end()));
         }
@@ -262,6 +284,10 @@ public final class SymbolIndex {
             result.edges.putAll(part.edges);
             result.continuationRefs.addAll(part.continuationRefs);
             result.roots.addAll(part.roots);
+            result.declaredFlags.putAll(part.declaredFlags);
+            result.unfinished.addAll(part.unfinished);
+            result.twolFindings.putAll(part.twolFindings);
+            result.twolCoverage.putAll(part.twolCoverage);
             result.multicharInsert.putAll(part.multicharInsert);
         }
         return result;
@@ -305,6 +331,19 @@ public final class SymbolIndex {
     /** Declaration of an archiphoneme (lexc). */
     public List<Loc> archiphonemeDeclarations(String canonical) {
         return archDecls.getOrDefault(canonical, List.of());
+    }
+
+    /** Follow a literal stem to its continuation without making the stem a rename reference. */
+    public Loc classForEntry(String file, int offset, CharSequence source) {
+        for (var site : continuationRefs) {
+            if (!site.loc.file.equals(file) || offset < site.start || offset >= site.loc.start) continue;
+            if (site.loc.start > source.length() || site.loc.start - site.start > 512) return null;
+            String raw = source.subSequence(site.start, site.loc.start).toString().stripTrailing();
+            int split = SourceTrace.separator(raw);
+            if (split == -2 || offset >= site.start + raw.length() || !site.tags.isEmpty()) return null;
+            return lexiconDefinition(site.name, file);
+        }
+        return null;
     }
 
     /** Definition location of a LEXICON, or null. */
@@ -475,6 +514,7 @@ public final class SymbolIndex {
             UNRESOLVED_ARCHIPHONEME,// archiphoneme never resolved by twol
             UNRESOLVED_CONTINUATION,// continuation class names no LEXICON
             UNREACHABLE_LEXICON,    // nothing continues into this LEXICON
+            DEAD_END, FLAG_CONTRADICTION, TWOL_CONFLICT, IMPOSSIBLE_CONTEXT,
             OTHER
         }
         public final Severity severity;
@@ -483,11 +523,16 @@ public final class SymbolIndex {
         public final Kind kind;
         /** The symbol the diagnostic is about (canonical tag, archiphoneme, or name). */
         public final String symbol;
+        public final boolean condensed;
 
         public Diagnostic(Severity sev, String message, Loc loc) {
             this(sev, message, loc, Kind.OTHER, null);
         }
         public Diagnostic(Severity sev, String message, Loc loc, Kind kind, String symbol) {
+            this(sev, message, loc, kind, symbol, false);
+        }
+        Diagnostic(Severity sev, String message, Loc loc, Kind kind, String symbol, boolean condensed) {
+            this.condensed = condensed;
             this.severity = sev; this.message = message; this.loc = loc;
             this.kind = kind; this.symbol = symbol;
         }
@@ -506,14 +551,60 @@ public final class SymbolIndex {
      * </ul>
      */
     public List<Diagnostic> validate() {
-        List<Diagnostic> existing = diagnostics;
+        return checks(() -> {}).all;
+    }
+
+    public List<Diagnostic> validateFile(String file, Runnable cancel) {
+        return checks(cancel).byFile.getOrDefault(file, List.of());
+    }
+
+    public List<Diagnostic> inlineDiagnostics(String file, Runnable cancel) {
+        return FileDiagnostics.inline(validateFile(file, cancel), cancel);
+    }
+
+    public FileDiagnostics inspectFile(String file, Runnable cancel) {
+        String note = declaredFlags.containsKey(file) ? checks(cancel).flow.coverage(file) : "";
+        note = twolCoverage.getOrDefault(file, note);
+        return FileDiagnostics.of(validateFile(file, cancel), note, cancel);
+    }
+
+    public GrammarReport explain(String file, int offset, Runnable cancel) {
+        var rules = twolFindings.get(file);
+        if (rules != null) return TwolChecks.explain(file, offset, rules);
+        return checks(cancel).flow.explain(file, offset, cancel);
+    }
+
+    // A Makefile input list is a single scope. Unowned fragments with several
+    // possible roots cannot safely participate in a negative proof.
+    private String scope(String file) {
+        if (units.containsKey(file))
+            return ambiguousUnit(file) ? null : "unit:" + units.get(file).iterator().next();
+        if (roots.size() > 1) return roots.contains(file) ? "root:" + file : null;
+        return "loose";
+    }
+
+    private Checks checks(Runnable cancel) {
+        Checks existing = diagnostics;
         if (existing != null) return existing;
         List<Diagnostic> out = new ArrayList<>();
 
         // 1. Unresolved continuation classes.
+        int count = 0;
+        String source = null;
+        Map<String, Boolean> resolved = new HashMap<>();
         for (ContRef ref : continuationRefs) {
+            if ((count++ & 1023) == 0) cancel.run();
             if (LexcModel.isBuiltinContinuation(ref.name)) continue;
-            if (lexiconDefinition(ref.name, ref.loc.file) == null) {
+            if (!ref.loc.file.equals(source)) {
+                source = ref.loc.file;
+                resolved.clear();
+            }
+            Boolean valid = resolved.get(ref.name);
+            if (valid == null) {
+                valid = lexiconDefinition(ref.name, source) != null;
+                resolved.put(ref.name, valid);
+            }
+            if (!valid) {
                 out.add(new Diagnostic(Diagnostic.Severity.ERROR,
                         "Unresolved continuation class '" + ref.name
                                 + "': no unique LEXICON in this transducer", ref.loc,
@@ -525,6 +616,7 @@ public final class SymbolIndex {
         for (Map.Entry<String, List<Loc>> e : tagUses.entrySet()) {
             if (!tagDecls.containsKey(e.getKey())) {
                 for (Loc loc : e.getValue()) {
+                    if ((count++ & 1023) == 0) cancel.run();
                     out.add(new Diagnostic(Diagnostic.Severity.WARNING,
                             "Tag '" + e.getKey()
                                     + "' is used but never declared in any"
@@ -538,6 +630,7 @@ public final class SymbolIndex {
         for (Map.Entry<String, List<Loc>> e : archUses.entrySet()) {
             if (!archResolutions.containsKey(e.getKey()) && !ruleCenters.containsKey(e.getKey())) {
                 for (Loc loc : e.getValue()) {
+                    if ((count++ & 1023) == 0) cancel.run();
                     out.add(new Diagnostic(Diagnostic.Severity.WARNING,
                             "Archiphoneme '" + e.getKey()
                                     + "' has no alphabet pair or explicit twol center. It"
@@ -547,30 +640,18 @@ public final class SymbolIndex {
             }
         }
 
-        // Traverse definitions by identity, including cycles and split lexicons.
-        var pending = new ArrayDeque<>(lexiconDefinitions("Root"));
-        var reachable = new HashSet<Loc>();
-        while (!pending.isEmpty()) {
-            Loc source = pending.remove();
-            if (!reachable.add(source)) continue;
-            for (ContRef edge : edges.getOrDefault(source, List.of())) {
-                Loc child = lexiconDefinition(edge.name, source.file);
-                if (child != null && !reachable.contains(child)) pending.add(child);
-            }
-        }
-        if (!roots.isEmpty()) {
-            lexiconDefs.forEach((name, locations) -> {
-                for (Loc loc : locations) {
-                    // With several independent roots the ownership of a loose
-                    // fragment is unknown. Don't call the entire fragment dead.
-                    if (roots.size() > 1 && !roots.contains(loc.file) && !units.containsKey(loc.file)) continue;
-                    if (!reachable.contains(loc)) out.add(new Diagnostic(Diagnostic.Severity.WARNING,
-                            "LEXICON '" + name + "' is unreachable from Root", loc,
-                            Diagnostic.Kind.UNREACHABLE_LEXICON, name));
-                }
-            });
-        }
-        return diagnostics = List.copyOf(out);
+        var flow = new LexcFlow();
+        declaredFlags.forEach((file, flags) -> flow.file(file, scope(file), flags, unfinished.contains(file)));
+        edges.forEach((loc, refs) -> flow.add(loc, lexiconSites.get(loc.file).get(loc.start), refs));
+        flow.analyze(out, cancel);
+        twolFindings.forEach((file, findings) -> {
+            for (var finding : findings) out.add(finding.diagnostic(file));
+        });
+        Map<String, List<Diagnostic>> byFile = new HashMap<>();
+        for (var diagnostic : out)
+            byFile.computeIfAbsent(diagnostic.loc.file, k -> new ArrayList<>()).add(diagnostic);
+        byFile.replaceAll((k, v) -> List.copyOf(v));
+        return diagnostics = new Checks(List.copyOf(out), byFile, flow);
     }
 
     // --- stats / debugging -------------------------------------------------

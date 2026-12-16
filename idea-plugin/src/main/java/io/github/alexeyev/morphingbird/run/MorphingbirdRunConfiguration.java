@@ -94,7 +94,7 @@ public final class MorphingbirdRunConfiguration
 
     private static void feedStdin(OSProcessHandler handler, String input) {
         handler.addProcessListener(
-                new com.intellij.execution.process.ProcessAdapter() {
+                new com.intellij.execution.process.ProcessListener() {
                     @Override
                     public void startNotified(
                             @NotNull com.intellij.execution.process.ProcessEvent event) {

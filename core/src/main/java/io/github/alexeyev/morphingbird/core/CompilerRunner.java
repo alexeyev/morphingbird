@@ -55,7 +55,7 @@ public final class CompilerRunner {
     /** Picks the compiler kind from a filename, or null if unsupported. */
     public static Kind kindForFile(String name) {
         if (name.endsWith(".lexc")) return Kind.LEXC;
-        if (name.endsWith(".twol") || name.endsWith(".twoc")) return Kind.TWOL;
+        if (name.endsWith(".twol") || name.endsWith(".twoc") || name.endsWith(".twolc")) return Kind.TWOL;
         if (name.endsWith(".rlx")) return Kind.CG3;
         return null;
     }

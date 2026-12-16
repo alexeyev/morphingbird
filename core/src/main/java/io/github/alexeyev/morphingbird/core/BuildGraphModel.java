@@ -1,5 +1,10 @@
 package io.github.alexeyev.morphingbird.core;
 
+import java.io.StringReader;
+import javax.xml.stream.XMLInputFactory;
+import javax.xml.stream.XMLStreamConstants;
+import javax.xml.stream.XMLStreamException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -66,7 +71,7 @@ public final class BuildGraphModel {
         nodes.putIfAbsent(id, new Node(id, label, type));
     }
     private void addEdge(String from, String to, String label) {
-        edges.add(new Edge(from, to, label));
+        if (connections.computeIfAbsent(from, k -> new LinkedHashSet<>()).add(to)) edges.add(new Edge(from, to, label));
     }
 
     /**
@@ -101,56 +106,108 @@ public final class BuildGraphModel {
 
     // ---- modes.xml -------------------------------------------------------
 
-    private static final Pattern MODE =
-            Pattern.compile("<mode\\b[^>]*\\bname=\"([^\"]+)\"", Pattern.CASE_INSENSITIVE);
-    private static final Pattern PROGRAM =
-            Pattern.compile("<program\\b[^>]*\\bname=\"([^\"]+)\"", Pattern.CASE_INSENSITIVE);
-    private static final Pattern FILE_IN_PROGRAM =
-            Pattern.compile("<file\\b[^>]*\\bname=\"([^\"]+)\"", Pattern.CASE_INSENSITIVE);
+    private final Map<String, Set<String>> connections = new LinkedHashMap<>();
+    private final Map<String, Set<String>> prerequisites = new LinkedHashMap<>();
+    private final Map<String, Set<String>> modeFiles = new LinkedHashMap<>();
+    private final Map<String, List<String>> exclusions = new LinkedHashMap<>();
+    public final List<String> notes = new ArrayList<>();
+
+    public Set<String> filesForMode(String mode) {
+        return Set.copyOf(modeFiles.getOrDefault(mode, Set.of()));
+    }
+
+    /** Physical prerequisites, with each tool invocation kept separate. */
+    public Set<String> inputsFor(String target) {
+        var pending = new ArrayDeque<String>();
+        var seen = new LinkedHashSet<String>();
+        pending.add(target);
+        while (!pending.isEmpty()) {
+            for (String p : prerequisites.getOrDefault(pending.removeFirst(), Set.of()))
+                if (seen.add(p)) pending.add(p);
+        }
+        seen.remove(target);
+        return seen;
+    }
+
+    /** Only assert filters on an unavoidable preprocessing step. */
+    public Map<String, List<String>> filtersFor(String target, String source) {
+        var result = new LinkedHashMap<String, List<String>>();
+        var inputs = inputsFor(target);
+        for (var entry : exclusions.entrySet()) {
+            String step = entry.getKey();
+            if (!inputs.contains(step) || !prerequisites.get(step).contains(source)) continue;
+            var todo = new ArrayDeque<String>();
+            var seen = new LinkedHashSet<String>();
+            todo.add(target);
+            while (!todo.isEmpty()) {
+                String name = todo.removeFirst();
+                if (name.equals(step) || !seen.add(name)) continue;
+                todo.addAll(prerequisites.getOrDefault(name, Set.of()));
+            }
+            if (!seen.contains(source)) result.put(step, entry.getValue());
+        }
+        return result;
+    }
+
+    public Map<String, List<String>> filters() { return java.util.Collections.unmodifiableMap(exclusions); }
 
     private void parseModes(String xml) {
-        Matcher mm = MODE.matcher(xml);
-        // Collect mode spans by walking each <mode>...</mode>.
-        int searchFrom = 0;
-        while (mm.find(searchFrom)) {
-            String modeName = mm.group(1);
-            int modeStart = mm.end();
-            int modeEnd = indexOfClose(xml, "</mode>", modeStart);
-            String body = xml.substring(modeStart, modeEnd < 0 ? xml.length() : modeEnd);
-
-            String modeId = "mode:" + modeName;
-            addNode(modeId, modeName, NodeType.MODE);
-
-            // Each program step in order; link artifacts it consumes -> mode.
-            List<String> steps = new ArrayList<>();
-            Matcher pm = PROGRAM.matcher(body);
-            while (pm.find()) {
-                String prog = pm.group(1).trim();
-                steps.add(prog);
-                // Files referenced inside this program element. We approximate
-                // the program's span as up to the next <program or end.
-                int pStart = pm.end();
-                int nextProg = body.indexOf("<program", pStart);
-                String pBody = body.substring(pStart, nextProg < 0 ? body.length() : nextProg);
-                Matcher fm = FILE_IN_PROGRAM.matcher(pBody);
-                while (fm.find()) {
-                    String artifact = normalizeArtifact(fm.group(1));
-                    addNode("art:" + artifact, artifact, NodeType.ARTIFACT);
-                    addEdge("art:" + artifact, modeId, "");
+        var factory = XMLInputFactory.newDefaultFactory();
+        factory.setProperty(XMLInputFactory.SUPPORT_DTD, false);
+        factory.setProperty(XMLInputFactory.IS_SUPPORTING_EXTERNAL_ENTITIES, false);
+        var pipelines = new LinkedHashMap<String,List<String>>();
+        var files = new LinkedHashMap<String,Set<String>>();
+        try {
+            var reader = factory.createXMLStreamReader(new StringReader(xml));
+            String mode = null;
+            boolean program = false;
+            while (reader.hasNext()) {
+                int event = reader.next();
+                if (event == XMLStreamConstants.END_ELEMENT) {
+                    if ("program".equals(reader.getLocalName())) program = false;
+                    if ("mode".equals(reader.getLocalName())) mode = null;
+                }
+                if (event != XMLStreamConstants.START_ELEMENT) continue;
+                String name = reader.getAttributeValue(null, "name");
+                if (name == null || name.isBlank()) continue;
+                switch (reader.getLocalName()) {
+                    case "mode" -> {
+                        mode = name;
+                        pipelines.put(mode, new ArrayList<>());
+                        files.put(mode, new LinkedHashSet<>());
+                    }
+                    case "program" -> {
+                        if (mode != null) pipelines.get(mode).add(name.trim());
+                        program = true;
+                    }
+                    case "file" -> {
+                        if (mode != null && program) files.get(mode).add(normalizeArtifact(name));
+                    }
                 }
             }
-            modePipelines.put(modeName, steps);
-
-            searchFrom = modeEnd < 0 ? xml.length() : modeEnd;
-            if (searchFrom >= xml.length()) break;
+            reader.close();
+        } catch (XMLStreamException e) {
+            notes.add("Could not parse modes.xml. Runtime links are unavailable.");
+            return;
         }
+        modePipelines.putAll(pipelines);
+        modeFiles.putAll(files);
+        files.forEach((name, paths) -> {
+            String id = "mode:" + name;
+            addNode(id, name, NodeType.MODE);
+            for (String path : paths) {
+                var type = looksLikeSource(path) ? NodeType.SOURCE : NodeType.ARTIFACT;
+                addNode(nodeKey(type, path), path, type);
+                addEdge(nodeKey(type, path), id, "");
+            }
+        });
     }
 
     // ---- Makefile.am -----------------------------------------------------
 
     // A make rule "target: prereq1 prereq2". We capture the target and prereqs.
     private static final Pattern RULE =
-            Pattern.compile("^([^\\s:#][^:#\\n]*?):\\s*([^\\n=]*)$", Pattern.MULTILINE);
+            Pattern.compile("^([^\\s:#][^:#\\r\\n]*?):[ \\t]*([^\\r\\n=]*)$", Pattern.MULTILINE);
     // Tools we recognise on recipe lines.
     private static final String[] TOOLS = {
             "hfst-lexc", "hfst-twolc", "lt-comp", "cg-comp",
@@ -200,6 +257,7 @@ public final class BuildGraphModel {
     }
 
     private void parseMakefile(String mk) {
+        mk = mk.replace("\r\n", "\n").replace("\\\n", " ");
         // Resolve the common automake variables (LANG1, BASENAME, ...) so targets
         // and prereqs map onto real-looking filenames instead of $(VAR) noise.
         Map<String, String> vars = collectVars(mk);
@@ -207,7 +265,7 @@ public final class BuildGraphModel {
         Matcher rm = RULE.matcher(mk);
         while (rm.find()) {
             String rawTarget = expandVars(rm.group(1).trim(), vars);
-            String rawPrereqs = expandVars(rm.group(2).trim(), vars);
+            String rawPrereqs = expandVars(rm.group(2).split("#",2)[0].trim(), vars);
             if (rawTarget.isEmpty()) continue;
             // skip phony/internal targets without a useful artifact shape
             if (rawTarget.startsWith(".") && !rawTarget.contains("/")) continue;
@@ -223,15 +281,17 @@ public final class BuildGraphModel {
             NodeType tType = looksLikeSource(target) ? NodeType.SOURCE : NodeType.ARTIFACT;
             addNode(nodeKey(tType, target), target, tType);
 
+            if (target.endsWith(".lexc")) parseFilters(target, mk, rm.end());
             for (String prereq : rawPrereqs.split("\\s+")) {
                 String p = normalizeArtifact(prereq.trim());
                 if (p.isEmpty() || p.equals("\\")) continue;
                 if (!looksLikeArtifact(p) && !looksLikeSource(p)) continue;
+                prerequisites.computeIfAbsent(target, k -> new LinkedHashSet<>()).add(p);
                 NodeType pType = looksLikeSource(p) ? NodeType.SOURCE : NodeType.ARTIFACT;
                 addNode(nodeKey(pType, p), p, pType);
 
                 if (tool != null) {
-                    String toolId = "tool:" + tool;
+                    String toolId = "tool:" + tool + ":" + target;
                     addNode(toolId, tool, NodeType.TOOL);
                     addEdge(nodeKey(pType, p), toolId, "");
                     addEdge(toolId, nodeKey(tType, target), "");
@@ -244,6 +304,25 @@ public final class BuildGraphModel {
 
     private static String nodeKey(NodeType t, String name) {
         return (t == NodeType.SOURCE ? "src:" : "art:") + name;
+    }
+
+    private static final Pattern DROP = Pattern.compile(
+            "\\s*grep\\s+-(?:F?v|vF)\\s+(['\"]?)([\\w/-]+)\\1\\s*");
+
+    /** Only the simple, literal cat $< | grep -v ... > $@ convention. */
+    private void parseFilters(String target, String mk, int end) {
+        if (end >= mk.length()) return;
+        int next = mk.indexOf('\n', end + 1);
+        String line = mk.substring(end + 1, next < 0 ? mk.length() : next).strip();
+        if (!line.matches("@?cat\\s+\\$<\\s*\\|[^>]+>\\s*\\$@")) return;
+        String[] segments = line.substring(0, line.indexOf('>')).split("\\|");
+        List<String> literals = new ArrayList<>();
+        for (int i = 1; i < segments.length; i++) {
+            Matcher m = DROP.matcher(segments[i]);
+            if (!m.matches()) return;
+            literals.add(m.group(2));
+        }
+        if (!literals.isEmpty()) exclusions.put(target, List.copyOf(literals));
     }
 
     /** Looks at the indented recipe lines after a rule for a known tool name. */
@@ -313,27 +392,23 @@ public final class BuildGraphModel {
         return cur;
     }
 
-    /** Strips a leading {@code .deps/} and surrounding whitespace from an artifact name. */
+    /** Retain .deps/ so generated files cannot shadow distinct module sources. */
     private static String normalizeArtifact(String s) {
         String t = s.trim();
-        if (t.startsWith(".deps/")) t = t.substring(".deps/".length());
+        if (t.startsWith("./")) t = t.substring(2);
         return t;
     }
 
     private static boolean looksLikeArtifact(String s) {
-        return s.endsWith(".hfst") || s.endsWith(".bin") || s.endsWith(".att")
+        return s.endsWith(".hfst") || s.endsWith(".bin") || s.endsWith(".att") || s.endsWith(".att.gz")
                 || s.endsWith(".rlx.bin") || s.endsWith(".zhfst") || s.endsWith(".prob");
     }
 
-    private static boolean looksLikeSource(String s) {
+    public static boolean looksLikeSource(String s) {
         return s.endsWith(".lexc") || s.endsWith(".lexd") || s.endsWith(".twol")
-                || s.endsWith(".twoc") || s.endsWith(".rlx") || s.endsWith(".dix")
+                || s.endsWith(".twoc") || s.endsWith(".twolc") || s.endsWith(".rlx") || s.endsWith(".dix")
                 || s.endsWith(".lsx") || s.endsWith(".metadix") || s.endsWith(".udx")
                 || s.endsWith(".spellrelax");
-    }
-
-    private static int indexOfClose(String s, String close, int from) {
-        return s.indexOf(close, from);
     }
 
     /** All nodes of a given type, in insertion order. */

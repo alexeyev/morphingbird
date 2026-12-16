@@ -36,7 +36,7 @@ public final class MorphingbirdSymbolReference extends PsiReferenceBase<PsiEleme
             case CONTINUATION -> locs.add(index.lexiconDefinition(key, path));
             case TAG -> locs.addAll(index.tagDeclarations(key));
             case ARCHIPHONEME -> {
-                boolean twol = path.endsWith(".twol") || path.endsWith(".twoc");
+                boolean twol = path.endsWith(".twol") || path.endsWith(".twoc") || path.endsWith(".twolc");
                 if (navigate && !twol) locs.addAll(index.archiphonemeResolutions(key));
                 if (locs.isEmpty()) locs.addAll(index.archiphonemeDeclarations(key));
                 if (locs.isEmpty()) locs.addAll(index.archiphonemeResolutions(key));

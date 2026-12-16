@@ -40,6 +40,7 @@ public final class LexcModel {
         public final List<SymbolRef> archiphonemes = new ArrayList<>();
         public int lineStart;
         public int lineEnd;
+        List<FlagOperation> flags = List.of();
     }
 
     /** A reference to a tag or archiphoneme at a source location. */
@@ -70,6 +71,8 @@ public final class LexcModel {
         }
     }
 
+    boolean complete = true;
+    final java.util.Set<String> declaredFlags = new java.util.HashSet<>();
     public final List<Lexicon> lexicons = new ArrayList<>();
     public final List<SymbolDecl> declaredSymbols = new ArrayList<>();
     /** Continuation-class references collected across all entries (for "find unresolved"). */

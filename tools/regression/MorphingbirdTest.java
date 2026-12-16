@@ -195,6 +195,39 @@ public class MorphingbirdTest extends BasePlatformTestCase {
     public void testTwolUsages() throws Exception { checkNamed("example.twol","Vowel","Vowel =","Vowel _"); }
     public void testCg3Usages() throws Exception { checkNamed("example.rlx","Nouns","LIST Nouns","SELECT Nouns"); }
 
+    public void testPunctuatedSetUsages() throws Exception {
+        checkNamed("punctuation.rlx", "%for%-prep", "LIST %for%-prep", "SELECT %for%-prep");
+    }
+
+    public void testBrowseGroupedDiagnostics() throws Exception {
+        use("grouped");
+        var file = open("small.lexc");
+        var vf = file.getVirtualFile();
+        var doc = myFixture.getEditor().getDocument();
+        WriteCommandAction.runWriteCommandAction(getProject(), () ->
+                doc.insertString(doc.getTextLength(), "x Missing ;\n".repeat(310)));
+        PsiDocumentManager.getInstance(getProject()).commitAllDocuments();
+        var highlights = warnings();
+        var action = ActionManager.getInstance().getAction("Morphingbird.GrammarDiagnostics");
+        assertNotNull(action);
+        var prepare = action.getClass().getDeclaredMethod("prepare", com.intellij.openapi.project.Project.class,
+                VirtualFile.class);
+        prepare.setAccessible(true);
+        var report = prepare.invoke(null, getProject(), vf);
+        var rows = (List<?>) member(report, "rows");
+        assertEquals(1, rows.size());
+        assertTrue(member(report, "note").toString().contains("310 occurrences in one group"));
+        var places = (List<?>) member(rows.getFirst(), "places");
+        var current = report.getClass().getDeclaredMethod("current", VirtualFile.class);
+        current.setAccessible(true);
+        assertTrue((boolean) current.invoke(report, vf));
+        assertEquals(doc.getText().lastIndexOf("Missing"), member(places.getLast(), "offset"));
+        WriteCommandAction.runWriteCommandAction(getProject(), () -> doc.insertString(0, "! edited\n"));
+        result("Grouped findings retain every location and reject stale offsets",
+                highlights.stream().filter(m -> m.contains("310 occurrences")).count() == 1 &&
+                places.size() == 310 && !(boolean) current.invoke(report, vf), member(report, "note"));
+    }
+
     private Runnable onPrompt;
 
     public void testSplitSources() throws Exception {
@@ -329,6 +362,25 @@ public class MorphingbirdTest extends BasePlatformTestCase {
         return field.get(instance);
     }
 
+    public void testModuleSelection() throws Exception {
+        use("modules");
+        var a = ActionManager.getInstance().getAction("Morphingbird.ShowBuildPipeline");
+        var render = a.getClass().getDeclaredMethod("render", com.intellij.openapi.project.Project.class, VirtualFile.class);
+        render.setAccessible(true);
+        String overview = render.invoke(null, getProject(), root.findFileByRelativePath("a/dev/Makefile")).toString();
+        String ambiguous = render.invoke(null, getProject(), null).toString();
+        result("Helper Makefile and adjacent module stay out of the active graph",
+                overview.contains("a-morph") && !overview.contains("b-morph") && !overview.contains("ghost.lexc")
+                && overview.contains("a-words") && !ambiguous.contains("a-morph"), overview.substring(0,70));
+        var file = root.findFileByRelativePath("a/test/words-input.txt");
+        myFixture.openFileInEditor(file);
+        var targets = GotoDeclarationAction.findTargetElementsNoVS(getProject(),myFixture.getEditor(),1,false);
+        result("Surface test navigates to its own source",
+                targets != null && targets.length==1 && targets[0].getTextOffset()=="LEXICON Root\n".length()
+                && root.findFileByRelativePath("a/words.lexc").equals(targets[0].getContainingFile().getVirtualFile()),
+                Arrays.toString(targets));
+    }
+
     public void testWorkbench() throws Exception {
         use("tiny");
         var action = ActionManager.getInstance().getAction("Morphingbird.Lookup");
@@ -341,7 +393,45 @@ public class MorphingbirdTest extends BasePlatformTestCase {
             var field = (com.intellij.openapi.ui.TextFieldWithBrowseButton) member(dialog,"lexc");
             var tabs = (javax.swing.JTabbedPane)member(dialog,"tabs");
             result("Lookup dialog initializes and selects the current source",
-                    tabs.getTabCount()==2 && field.getText().endsWith("sample.lexc"), tabs.getTitleAt(1));
+                    tabs.getTabCount()==4 && tabs.getTitleAt(2).equals("Model entries") && field.getText().endsWith("sample.lexc"), tabs.getTitleAt(1));
+            var inputs = (javax.swing.JTextArea)member(dialog, "inputs");
+            inputs.setText("bat");
+            ((javax.swing.JButton)member(dialog, "examples")).doClick(0);
+            var search = (javax.swing.JButton)member(dialog,"search");
+            PlatformTestUtil.waitWithEventsDispatching("Model search timed out", search::isEnabled, 20);
+            String draft = ((javax.swing.JTextArea)member(dialog,"draft")).getText();
+            result("Unrecognized lemma has an editable local model without a binary",
+                    tabs.getSelectedIndex()==2 && draft.equals("bat:bat Noun ;"), draft);
+            var reading = (javax.swing.JTextField)member(dialog,"testAnalysis");
+            reading.setText("bat<nom>");
+            ((javax.swing.JButton)member(dialog,"tryAnalysis")).doClick(0);
+            boolean switched = inputs.getText().equals("bat<nom>");
+            ((javax.swing.JComboBox<?>)member(dialog,"mode")).setSelectedIndex(0);
+            result("Test drafts keep surface and lexical batches separate",
+                    switched && inputs.getText().equals("bat"), inputs.getText());
+            tabs.setSelectedIndex(3);
+            ((javax.swing.JTextField)member(dialog,"lemma")).setText("cat");
+            var suggest = (javax.swing.JButton)member(dialog,"suggest");
+            runAndWait(suggest);
+            var list = (javax.swing.JList<?>)member(dialog,"suggestions");
+            assertEquals(2, list.getModel().getSize());
+            ((javax.swing.JButton)member(dialog,"remember")).doClick(0);
+            assertTrue(((javax.swing.JButton)member(dialog,"forget")).isEnabled());
+            var other = Files.createTempFile("morphingbird-test", ".lexc");
+            try {
+                Files.writeString(other, "LEXICON Root\ncat:cat Changed ;\nLEXICON Changed\n%<nom%>: # ;\n%<new%>: # ;\n");
+                field.setText(other.toString());
+                runAndWait(suggest);
+                var labels = new java.util.ArrayList<String>();
+                for (int j = 0; j < list.getModel().getSize(); j++) labels.add(list.getModel().getElementAt(j).toString());
+                result("Suggested tests retain earlier and current readings", labels.size()==3
+                        && labels.get(0).contains("Earlier    cat<acc>") && labels.get(1).contains("Current    cat<new>")
+                        && labels.get(2).contains("Both    cat<nom>"), labels.toString());
+                list.setSelectionInterval(0,2);
+                ((javax.swing.JButton)member(dialog,"addReadings")).doClick(0);
+                result("Send multiple test suggestions to the generator without a binary",
+                        inputs.getText().equals("bat<nom>\ncat<acc>\ncat<new>\ncat<nom>"), inputs.getText().replace("\n"," "));
+            } finally { Files.deleteIfExists(other); }
         } finally { dialog.close(1); }
     }
 
@@ -374,7 +464,17 @@ public class MorphingbirdTest extends BasePlatformTestCase {
             analyzer.setText(work+"/after.ana");
             runAndWait(run);
             String diff = output.getText();
+            var choices = (javax.swing.JComboBox<?>)member(dialog, "readings");
+            assertEquals(3, choices.getItemCount());
+            choices.setSelectedIndex(2);
+            assertTrue(choices.getSelectedItem().toString().contains("[Lost] dog"));
+            var source = (com.intellij.openapi.ui.TextFieldWithBrowseButton)member(dialog, "lexc");
+            source.setText(work+"/after.lexc");
+            runAndWait((javax.swing.JButton)member(dialog, "explain"));
+            String explanation = ((javax.swing.JTextArea)member(dialog, "trace")).getText();
+            assertTrue(explanation, explanation.contains("Lost since") && explanation.contains("No literal path"));
             ((javax.swing.JButton)member(dialog,"reset")).doClick(0);
+            assertEquals(2, choices.getItemCount());
             assertTrue(input.isEditable());
             ((javax.swing.JComboBox<?>)member(dialog,"mode")).setSelectedIndex(1);
             generator.setText(work+"/before.gen");
@@ -391,10 +491,18 @@ public class MorphingbirdTest extends BasePlatformTestCase {
         use("compiler");
         open("bad.twol");
         var doc = myFixture.getEditor().getDocument();
-        var messages = myFixture.doHighlighting().stream().filter(h -> h.getDescription()!=null
-                && h.getDescription().contains("hfst-twolc")).toList();
-        result("Real hfst-twolc error highlighted on line 8",
-                messages.stream().anyMatch(h -> doc.getLineNumber(h.getStartOffset())==7), messages);
+        var action = (ToggleAction)ActionManager.getInstance().getAction("Morphingbird.CompilerChecks");
+        var context = SimpleDataContext.builder().add(CommonDataKeys.PROJECT, getProject()).build();
+        var event = TestActionEvent.createTestEvent(action, context);
+        assertFalse(action.isSelected(event));
+        assertTrue(warnings().stream().noneMatch(m -> m.contains("hfst-twolc")));
+        action.setSelected(event, true);
+        try {
+            var messages = myFixture.doHighlighting().stream().filter(h -> h.getDescription()!=null
+                    && h.getDescription().contains("hfst-twolc")).toList();
+            result("Opt-in hfst-twolc error highlighted on line 8",
+                    messages.stream().anyMatch(h -> doc.getLineNumber(h.getStartOffset())==7), messages);
+        } finally { action.setSelected(event, false); }
     }
 
     @Override protected void tearDown() throws Exception {
@@ -406,5 +514,133 @@ public class MorphingbirdTest extends BasePlatformTestCase {
             }
             if (root != null) PsiTestUtil.removeContentEntry(getModule(),root);
         } finally { super.tearDown(); }
+    }
+
+    private Object prepareReport(VirtualFile source, int offset) throws Exception {
+        var action = ActionManager.getInstance().getAction("Morphingbird.ExplainGrammar");
+        assertNotNull(action);
+        var method = action.getClass().getDeclaredMethod("prepare", com.intellij.openapi.project.Project.class,
+                VirtualFile.class, int.class);
+        method.setAccessible(true);
+        return method.invoke(null, getProject(), source, offset);
+    }
+
+    private boolean navigate(Object row) throws Exception {
+        var jump = row.getClass().getDeclaredMethod("navigate", com.intellij.openapi.project.Project.class);
+        jump.setAccessible(true);
+        return (boolean) jump.invoke(row, getProject());
+    }
+
+    private List<String> warnings() {
+        return myFixture.doHighlighting().stream().map(h -> h.getDescription()).filter(Objects::nonNull).toList();
+    }
+
+    public void testLocalWarnings() throws Exception {
+        use("flow");
+        var file = open("parts.lexc");
+        myFixture.getEditor().getCaretModel().moveToOffset(file.getText().indexOf("@R.Class.V@") + 2);
+        var messages = warnings();
+        var fixes = myFixture.filterAvailableIntentions("Explain grammar path and impact");
+        result("Local flag, cycle and unreachable entry diagnostics offer an explanation",
+                messages.stream().anyMatch(m -> m.contains("Flags reject") && m.contains("Class is N"))
+                && messages.stream().anyMatch(m -> m.contains("Dead end at 'Loop'"))
+                && messages.stream().anyMatch(m -> m.contains("unreachable") && m.contains("2 entries"))
+                && !fixes.isEmpty(), messages);
+    }
+
+    public void testUnsavedRepair() throws Exception {
+        use("flow");
+        var file = open("parts.lexc");
+        var doc = myFixture.getEditor().getDocument();
+        assertTrue(warnings().stream().anyMatch(s -> s.contains("Flags reject")));
+        String fixed = file.getText().replace("@R.Class.V@", "@R.Class.N@").replace("Loop ;", "Loop ; # ;");
+        WriteCommandAction.runWriteCommandAction(getProject(), () -> doc.setText(fixed));
+        PsiDocumentManager.getInstance(getProject()).commitAllDocuments();
+        var messages = warnings();
+        result("Unsaved edits clear dead end and flag warnings",
+                messages.stream().noneMatch(s -> s.contains("Flags reject") || s.contains("Dead end"))
+                && messages.stream().anyMatch(s -> s.contains("unreachable")), messages);
+    }
+
+    public void testFlagSourceJump() throws Exception {
+        use("flow");
+        var file = open("parts.lexc");
+        var data = prepareReport(file.getVirtualFile(), file.getText().indexOf("@R.Class.V@"));
+        var rows = (List<?>) member(data, "rows");
+        assertTrue(rows.toString(), rows.getFirst().toString().contains("cat@P.Class.N@"));
+        boolean opened = navigate(rows.getFirst());
+        var selected = com.intellij.openapi.fileEditor.FileEditorManager.getInstance(getProject()).getSelectedTextEditor();
+        assertNotNull(selected);
+        result("Flag explanation opens the setter in another file", opened
+                && selected.getDocument().getText().indexOf("cat@") == selected.getCaretModel().getOffset(), rows);
+    }
+
+    public void testStaleExplanation() throws Exception {
+        use("flow");
+        var file = open("parts.lexc");
+        var data = prepareReport(file.getVirtualFile(), file.getText().indexOf("@R.Class.V@"));
+        var rows = (List<?>) member(data, "rows");
+        var doc = FileDocumentManager.getInstance().getDocument(root.findChild("root.lexc"));
+        WriteCommandAction.runWriteCommandAction(getProject(), () -> doc.insertString(0, "! change\n"));
+        result("Stale path refuses to jump to shifted text", !navigate(rows.getFirst()), rows.getFirst());
+    }
+
+    public void testTwolcExplanation() throws Exception {
+        use("flow");
+        var file = open("suffix.twolc");
+        var messages = warnings();
+        var data = prepareReport(file.getVirtualFile(), file.getText().indexOf("x:x"));
+        var rows = (List<?>) member(data, "rows");
+        assertEquals(2, rows.size());
+        boolean opened = navigate(rows.getLast());
+        result("TWOLC diagnostics and link to the first conflicting rule",
+                messages.stream().filter(s -> s.contains("TWOL conflict")).count()==2
+                && messages.stream().anyMatch(s -> s.contains("Impossible context")) && opened
+                && myFixture.getEditor().getCaretModel().getOffset()==file.getText().indexOf("x:y"), messages);
+    }
+
+    public void testImpactViews() throws Exception {
+        use("flow");
+        var file = open("parts.lexc");
+        var data = prepareReport(file.getVirtualFile(), file.getText().indexOf("Inflect"));
+        var type = ActionManager.getInstance().getAction("Morphingbird.ExplainGrammar").getClass();
+        var project = com.intellij.openapi.project.Project.class;
+        var popupMethod = type.getDeclaredMethod("popup", project, com.intellij.openapi.editor.Editor.class,
+                VirtualFile.class, data.getClass());
+        popupMethod.setAccessible(true);
+        var popup = (com.intellij.openapi.ui.popup.JBPopup)popupMethod.invoke(null, getProject(),
+                myFixture.getEditor(), file.getVirtualFile(), data);
+        try {
+            assertNotNull(popup.getContent());
+        } finally {
+            com.intellij.openapi.util.Disposer.dispose(popup);
+        }
+        var make = type.getDeclaredMethod("usages", project, VirtualFile.class, data.getClass());
+        make.setAccessible(true);
+        var hits = (com.intellij.usages.Usage[])make.invoke(null, getProject(), file.getVirtualFile(), data);
+        var display = type.getDeclaredMethod("display", project, data.getClass(), com.intellij.usages.Usage[].class);
+        display.setAccessible(true);
+        var view = (com.intellij.usages.UsageView)display.invoke(null, getProject(), data, hits);
+        try {
+            PlatformTestUtil.waitWithEventsDispatching("No upstream result", () -> view.getUsagesCount() == 1, 10);
+            result("Native path popup and upstream Find window", view.getUsagesCount() == 1, view.getUsagesCount());
+        } finally { view.close(); }
+    }
+
+    public void testExplainImpact() throws Exception {
+        use("flow");
+        var file = open("parts.lexc");
+        var data = prepareReport(file.getVirtualFile(), file.getText().indexOf("Inflect"));
+        var rows = (List<?>) member(data, "rows");
+        var action = ActionManager.getInstance().getAction("Morphingbird.ExplainGrammar");
+        var method = action.getClass().getDeclaredMethod("usages", com.intellij.openapi.project.Project.class,
+                VirtualFile.class, data.getClass());
+        method.setAccessible(true);
+        var hits = (com.intellij.usages.Usage[]) method.invoke(null, getProject(), file.getVirtualFile(), data);
+        assertEquals(1, hits.length);
+        assertTrue(hits[0].canNavigate());
+        result("Impact includes the dependent stem and excludes other branches",
+                rows.stream().anyMatch(r -> r.toString().startsWith("Upstream") && r.toString().contains("cat@"))
+                && !rows.toString().contains("dog"), rows);
     }
 }

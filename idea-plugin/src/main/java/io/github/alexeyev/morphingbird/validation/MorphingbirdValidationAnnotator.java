@@ -4,6 +4,9 @@ import com.intellij.lang.annotation.AnnotationHolder;
 import com.intellij.lang.annotation.Annotator;
 import com.intellij.lang.annotation.HighlightSeverity;
 import com.intellij.openapi.util.TextRange;
+import com.intellij.openapi.progress.ProgressManager;
+import com.intellij.openapi.fileEditor.FileDocumentManager;
+import com.intellij.openapi.fileTypes.LanguageFileType;
 import com.intellij.openapi.vfs.VirtualFile;
 import com.intellij.psi.PsiElement;
 import com.intellij.psi.PsiFile;
@@ -31,14 +34,25 @@ public final class MorphingbirdValidationAnnotator implements Annotator {
         PsiFile file = (PsiFile) element;
         VirtualFile vf = file.getVirtualFile();
         if (vf == null) return;
+        // IDEA can give a large source a plain-text PSI. Do not touch other
+        // text files, and never annotate offsets in a partial preview.
+        if ("TEXT".equals(file.getLanguage().getID())) {
+            if (!(vf.getFileType() instanceof LanguageFileType type)
+                    || !type.getLanguage().getID().startsWith("Morphingbird")) return;
+            var manager = FileDocumentManager.getInstance();
+            var doc = manager.getCachedDocument(vf);
+            if (doc == null || manager.isPartialPreviewOfALargeFile(doc)) return;
+        }
         String fileId = vf.getPath();
 
-        SymbolIndex index = MorphingbirdIndexService.getInstance(file.getProject()).getIndex(vf);
-        if (index == null) return;
+        var service = MorphingbirdIndexService.getInstance(file.getProject());
+        SymbolIndex index = service.getIndex(vf);
+        if (!service.currentAndComplete(vf, index)) return;
 
         int max = file.getTextLength();
 
-        for (SymbolIndex.Diagnostic d : index.validate()) {
+        for (SymbolIndex.Diagnostic d : index.inlineDiagnostics(fileId, ProgressManager::checkCanceled)) {
+            ProgressManager.checkCanceled();
             if (d.loc == null || !fileId.equals(d.loc.file)) continue;
             int start = d.loc.start;
             int end = d.loc.end;
@@ -58,6 +72,13 @@ public final class MorphingbirdValidationAnnotator implements Annotator {
                 builder = builder.withFix(new AddTagDeclarationFix(d.symbol));
             }
 
+            switch (d.kind) {
+                case DEAD_END, UNREACHABLE_LEXICON, FLAG_CONTRADICTION, TWOL_CONFLICT, IMPOSSIBLE_CONTEXT ->
+                        builder = builder.withFix(new ExplainGrammarAction.Explain(start));
+                default -> { }
+            }
+            if (d.condensed)
+                builder = builder.withFix(new GrammarDiagnosticsAction.Browse());
             builder.create();
         }
     }

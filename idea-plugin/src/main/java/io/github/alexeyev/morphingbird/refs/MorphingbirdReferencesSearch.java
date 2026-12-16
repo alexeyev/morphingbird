@@ -1,6 +1,7 @@
 package io.github.alexeyev.morphingbird.refs;
 
-import com.intellij.openapi.application.ReadAction;
+import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.util.Computable;
 import com.intellij.openapi.progress.ProgressManager;
 import com.intellij.openapi.vfs.LocalFileSystem;
 import com.intellij.psi.*;
@@ -16,7 +17,7 @@ import org.jetbrains.annotations.NotNull;
 public final class MorphingbirdReferencesSearch implements QueryExecutor<PsiReference, ReferencesSearch.SearchParameters> {
     @Override public boolean execute(@NotNull ReferencesSearch.SearchParameters params,
                                      @NotNull Processor<? super PsiReference> consumer) {
-        return ReadAction.compute(() -> {
+        return ApplicationManager.getApplication().runReadAction((Computable<Boolean>) () -> {
             if (!(params.getElementToSearch() instanceof SymbolLeaf symbol) || !symbol.isValid()) return true;
             var source = symbol.getContainingFile().getVirtualFile();
             if (source == null) return true;

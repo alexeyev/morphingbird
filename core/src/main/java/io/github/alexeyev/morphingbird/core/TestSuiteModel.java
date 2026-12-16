@@ -7,61 +7,75 @@ import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/**
- * Parses an Apertium <b>apertium-regtest</b> {@code tests.json} — the standard
- * test configuration in modern modules. The file maps a test name to the input
- * file it feeds and the mode it runs:
- *
- * <pre>
- * {
- *   "tenses":     { "input": "tenses-input.txt",     "mode": "zab-morph" },
- *   "tenses-gen": { "input": "tenses-gen-input.txt", "mode": "zab-gener" }
- * }
- * </pre>
- *
- * <p>Linking each test to a mode lets Morphingbird connect the test suite to the
- * pipeline graph (each test exercises one mode) and surface the tests in the
- * build overview. A deliberately small, dependency-free JSON reader is used (the
- * schema is flat and well-known), keeping the core free of a JSON library and
- * unit-testable against real {@code tests.json} files.</p>
- */
+/** Read flat apertium-regtest groups, including input-free custom commands. */
 public final class TestSuiteModel {
-
-    /** One regtest entry. */
     public static final class Test {
-        public final String name;
-        public final String inputFile;
-        public final String mode;
+        public final String name, inputFile, mode, command;
         public Test(String name, String inputFile, String mode) {
-            this.name = name; this.inputFile = inputFile; this.mode = mode;
+            this(name, inputFile, mode, null);
+        }
+        public Test(String name, String inputFile, String mode, String command) {
+            this.name = name;
+            this.inputFile = inputFile;
+            this.mode = mode;
+            this.command = command;
         }
     }
 
     public final List<Test> tests = new ArrayList<>();
-
-    // Matches a top-level "key": { ... } object entry.
-    private static final Pattern ENTRY =
-            Pattern.compile("\"([^\"]+)\"\\s*:\\s*\\{([^}]*)\\}", Pattern.DOTALL);
-    private static final Pattern FIELD =
-            Pattern.compile("\"(input|mode)\"\\s*:\\s*\"([^\"]*)\"");
+    // Read JSON strings as tokens so quoted shell braces or escaped quotes cannot end a group.
+    private static final Pattern TOKEN = Pattern.compile("\"(?:[^\"\\\\]++|\\\\.)*+\"|[{}\\[\\]:,]|[^\\s\"{}\\[\\]:,]++");
+    private static String unquote(String s) {
+        StringBuilder out = new StringBuilder();
+        for (int i = 1; i < s.length()-1; i++) {
+            char c = s.charAt(i);
+            if (c == '\\' && i+1 < s.length()-1) {
+                c = s.charAt(++i);
+                if (c == 'u' && i+4 < s.length()-1) {
+                    try { c = (char) Integer.parseInt(s, i+1, i+5, 16); i += 4; }
+                    catch (NumberFormatException ignored) { return ""; }
+                } else if ("nrtbf".indexOf(c) >= 0) c = ' ';
+            }
+            out.append(c);
+        }
+        return out.toString();
+    }
 
     public static TestSuiteModel parse(String json) {
         TestSuiteModel m = new TestSuiteModel();
         if (json == null) return m;
-        Matcher em = ENTRY.matcher(json);
-        while (em.find()) {
-            String name = em.group(1);
-            String body = em.group(2);
-            String input = null, mode = null;
-            Matcher fm = FIELD.matcher(body);
-            while (fm.find()) {
-                if (fm.group(1).equals("input")) input = fm.group(2);
-                else mode = fm.group(2);
-            }
-            // Only accept entries that actually look like a test (have a mode or
-            // input); this skips any unrelated nested objects.
-            if (input != null || mode != null) {
-                m.tests.add(new Test(name, input, mode));
+        Matcher tokens = TOKEN.matcher(json);
+        String group = null, field = null;
+        Map<String,String> props = new LinkedHashMap<>();
+        boolean value = false;
+        int depth = 0;
+        while (tokens.find()) {
+            String token = tokens.group();
+            switch (token) {
+                case "{", "[" -> {
+                    if (++depth == 2) {
+                        props.clear();
+                        if (token.equals("[")) group = null;
+                    }
+                    value = false;
+                }
+                case "}", "]" -> {
+                    if (depth == 2 && group != null && !"settings".equals(group)
+                            && (props.containsKey("mode") || props.containsKey("command") || props.containsKey("input")))
+                        m.tests.add(new Test(group, props.get("input"), props.get("mode"), props.get("command")));
+                    if (--depth < 0) return m;
+                    value = false;
+                }
+                case ":" -> value = true;
+                case "," -> { value = false; field = null; }
+                default -> {
+                    if (!token.startsWith("\"")) continue;
+                    if (depth == 1 && !value) group = unquote(token);
+                    if (depth == 2) {
+                        if (!value) field = unquote(token);
+                        else if (field != null) props.put(field, unquote(token));
+                    }
+                }
             }
         }
         return m;

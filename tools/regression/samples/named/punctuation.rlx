@@ -1,0 +1,2 @@
+LIST %for%-prep = prep ;
+SELECT %for%-prep ;
