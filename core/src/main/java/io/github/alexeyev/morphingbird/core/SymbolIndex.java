@@ -56,8 +56,8 @@ public final class SymbolIndex {
     private final Map<String, String> twolCoverage = new LinkedHashMap<>();
     private final Map<String, List<TwolChecks.Finding>> twolFindings = new LinkedHashMap<>();
     private final Map<String, Map<Integer, String>> lexiconSites = new LinkedHashMap<>();
-    private final Map<String, Set<String>> units = new LinkedHashMap<>();
-    private final Set<String> sharedInputs = new HashSet<>();
+    record Target(String name, Set<String> files) {}
+    private final Map<String, List<Target>> units = new LinkedHashMap<>();
     // archiphoneme canonical -> use locations (lexc entries, twol sets)
     private final Map<String, List<Loc>> archUses = new TreeMap<>();
     // LEXICON name -> definition location
@@ -241,26 +241,17 @@ public final class SymbolIndex {
     }
 
     public void addMakefile(String directory, String text) {
-        for (var files : BuildGraphModel.lexcUnits(text)) {
-            var unit = new LinkedHashSet<String>();
-            for (String file : files) unit.add(directory + "/" + file);
-            for (String file : unit) registerUnit(file, unit);
-        }
+        BuildGraphModel.lexcTargets(text).forEach((files, name) -> {
+            var paths = new LinkedHashSet<String>();
+            for (String file : files) paths.add(directory + "/" + file);
+            var target = new Target(name, Set.copyOf(paths));
+            for (String path : paths) add(units, path, target);
+        });
         diagnostics = null;
     }
 
-    private void registerUnit(String file, Set<String> unit) {
-        var old = units.putIfAbsent(file, unit);
-        if (old != null && !old.equals(unit)) sharedInputs.add(file);
-    }
-
-    private boolean ambiguousUnit(String file) {
-        var members = units.get(file);
-        if (members == null) return false;
-        for (var member : members) {
-            if (sharedInputs.contains(member) || !lexiconSites.containsKey(member)) return true;
-        }
-        return false;
+    private boolean complete(Target target) {
+        return lexiconSites.keySet().containsAll(target.files);
     }
 
     /** Join already parsed file contributions. Locations are immutable, so the
@@ -279,8 +270,7 @@ public final class SymbolIndex {
             merge(result.namedDefs, part.namedDefs);
             merge(result.namedUses, part.namedUses);
             result.lexiconSites.putAll(part.lexiconSites);
-            result.sharedInputs.addAll(part.sharedInputs);
-            part.units.forEach(result::registerUnit);
+            merge(result.units, part.units);
             result.edges.putAll(part.edges);
             result.continuationRefs.addAll(part.continuationRefs);
             result.roots.addAll(part.roots);
@@ -293,7 +283,7 @@ public final class SymbolIndex {
         return result;
     }
 
-    private static void merge(Map<String, List<Loc>> dst, Map<String, List<Loc>> src) {
+    private static <T> void merge(Map<String, List<T>> dst, Map<String, List<T>> src) {
         src.forEach((key, values) -> dst.computeIfAbsent(key, k -> new ArrayList<>()).addAll(values));
     }
 
@@ -355,21 +345,44 @@ public final class SymbolIndex {
         return lexiconDefs.getOrDefault(name, List.of());
     }
 
-    /** Every file declaring Root is an independent transducer. A fragment
-     * without a Root can join a single unambiguous transducer in the module. */
+    /** A shared reference can have one valid destination per compiler invocation.
+     * Editing a single declaration is safe only when those destinations agree. */
     public Loc lexiconDefinition(String name, String from) {
-        List<Loc> choices = lexiconDefinitions(name);
-        Set<String> members = units.get(from);
-        if (members != null) {
-            if (ambiguousUnit(from)) return null;
-            Loc resolved = null;
-            for (var d : choices) {
-                if (!members.contains(d.file)) continue;
-                if (resolved != null) return null;
-                resolved = d;
-            }
-            return resolved;
+        var hits = lexiconDefinitions(name, from);
+        return hits.size() == 1 ? hits.getFirst() : null;
+    }
+
+    public List<Loc> lexiconDefinitions(String name, String from) {
+        return resolve(name, from).hits;
+    }
+
+    private record Resolution(List<Loc> hits, String problem) {}
+    private Resolution resolve(String name, String from) {
+        var choices = lexiconDefinitions(name);
+        var targets = units.get(from);
+        if (targets == null) {
+            Loc hit = looseDefinition(choices, from);
+            return hit == null ? new Resolution(List.of(), "no unique LEXICON in this transducer")
+                    : new Resolution(List.of(hit), null);
         }
+        var hits = new LinkedHashSet<Loc>();
+        var problems = new ArrayList<String>();
+        for (var target : targets) {
+            Loc hit = null;
+            for (var d : choices) {
+                if (!target.files.contains(d.file)) continue;
+                if (hit != null) { hit = null; break; }
+                hit = d;
+            }
+            if (hit == null || !complete(target)) problems.add(target.name);
+            else hits.add(hit);
+        }
+        if (problems.isEmpty()) return new Resolution(List.copyOf(hits), null);
+        String where = targets.size() == 1 ? "this transducer" : String.join(", ", problems);
+        return new Resolution(List.of(), "no unique LEXICON in " + where);
+    }
+
+    private Loc looseDefinition(List<Loc> choices, String from) {
         Loc local = null;
         for (Loc d : choices) {
             if (!d.file.equals(from)) continue;
@@ -391,7 +404,7 @@ public final class SymbolIndex {
     public List<Loc> lexiconUsages(String name, Loc definition) {
         if (definition == null) return List.of();
         return lexiconUsages(name).stream()
-                .filter(l -> lexiconDefinition(name, l.file) == definition).toList();
+                .filter(l -> lexiconDefinitions(name, l.file).contains(definition)).toList();
     }
 
     /** Locations that continue into a given LEXICON (Find Usages). */
@@ -436,12 +449,17 @@ public final class SymbolIndex {
 
     /** Never send a quick-fix to a dictionary based on size or traversal order. */
     public String multicharFileFor(String source) {
-        if (ambiguousUnit(source)) return null;
-        if (multicharInsert.containsKey(source)) return source;
         if (units.containsKey(source)) {
-            var targets = units.get(source).stream().filter(multicharInsert::containsKey).toList();
-            return targets.size() == 1 ? targets.getFirst() : null;
+            String block = null;
+            for (var target : units.get(source)) {
+                if (!complete(target)) return null;
+                var files = target.files.stream().filter(multicharInsert::containsKey).toList();
+                if (files.size() != 1 || block != null && !block.equals(files.getFirst())) return null;
+                block = files.getFirst();
+            }
+            return block;
         }
+        if (multicharInsert.containsKey(source)) return source;
         if (source != null && source.endsWith(".lexc") && roots.size() > 1) return null;
         if (source != null && source.lastIndexOf('.') >= 0) {
             String peer = source.substring(0, source.lastIndexOf('.')) + ".lexc";
@@ -459,6 +477,7 @@ public final class SymbolIndex {
         Map<String, List<Loc>> byFile = new LinkedHashMap<>();
         Loc def = lexiconDefinition(name, source);
         if (def == null || "Root".equals(name)) return Map.of();
+        if (units.getOrDefault(def.file, List.of()).stream().anyMatch(t -> !complete(t))) return Map.of();
         // Decline a partial rename if fragments have no unique owner.
         if (lexiconUsages(name).stream().anyMatch(l -> lexiconDefinition(name, l.file) == null)) return Map.of();
         byFile.computeIfAbsent(def.file, k -> new ArrayList<>()).add(def);
@@ -574,13 +593,9 @@ public final class SymbolIndex {
         return checks(cancel).flow.explain(file, offset, cancel);
     }
 
-    // A Makefile input list is a single scope. Unowned fragments with several
-    // possible roots cannot safely participate in a negative proof.
-    private String scope(String file) {
-        if (units.containsKey(file))
-            return ambiguousUnit(file) ? null : "unit:" + units.get(file).iterator().next();
-        if (roots.size() > 1) return roots.contains(file) ? "root:" + file : null;
-        return "loose";
+    private Target looseScope(String file) {
+        if (roots.size() > 1) return roots.contains(file) ? new Target(file, Set.of()) : null;
+        return new Target("loose", Set.of());
     }
 
     private Checks checks(Runnable cancel) {
@@ -591,7 +606,7 @@ public final class SymbolIndex {
         // 1. Unresolved continuation classes.
         int count = 0;
         String source = null;
-        Map<String, Boolean> resolved = new HashMap<>();
+        Map<String, Resolution> resolved = new HashMap<>();
         for (ContRef ref : continuationRefs) {
             if ((count++ & 1023) == 0) cancel.run();
             if (LexcModel.isBuiltinContinuation(ref.name)) continue;
@@ -599,15 +614,10 @@ public final class SymbolIndex {
                 source = ref.loc.file;
                 resolved.clear();
             }
-            Boolean valid = resolved.get(ref.name);
-            if (valid == null) {
-                valid = lexiconDefinition(ref.name, source) != null;
-                resolved.put(ref.name, valid);
-            }
-            if (!valid) {
+            var result = resolved.computeIfAbsent(ref.name, name -> resolve(name, ref.loc.file));
+            if (result.problem != null) {
                 out.add(new Diagnostic(Diagnostic.Severity.ERROR,
-                        "Unresolved continuation class '" + ref.name
-                                + "': no unique LEXICON in this transducer", ref.loc,
+                        "Unresolved continuation class '" + ref.name + "': " + result.problem, ref.loc,
                         Diagnostic.Kind.UNRESOLVED_CONTINUATION, ref.name));
             }
         }
@@ -641,7 +651,12 @@ public final class SymbolIndex {
         }
 
         var flow = new LexcFlow();
-        declaredFlags.forEach((file, flags) -> flow.file(file, scope(file), flags, unfinished.contains(file)));
+        declaredFlags.forEach((file, flags) -> {
+            var targets = units.get(file);
+            if (targets == null) flow.file(file, looseScope(file), flags, unfinished.contains(file), true);
+            else for (var target : targets)
+                flow.file(file, target, flags, unfinished.contains(file), complete(target));
+        });
         edges.forEach((loc, refs) -> flow.add(loc, lexiconSites.get(loc.file).get(loc.start), refs));
         flow.analyze(out, cancel);
         twolFindings.forEach((file, findings) -> {
@@ -669,7 +684,7 @@ public final class SymbolIndex {
         return s;
     }
 
-    private static void add(Map<String, List<Loc>> map, String key, Loc loc) {
+    private static <T> void add(Map<String, List<T>> map, String key, T loc) {
         map.computeIfAbsent(key, k -> new ArrayList<>()).add(loc);
     }
 }

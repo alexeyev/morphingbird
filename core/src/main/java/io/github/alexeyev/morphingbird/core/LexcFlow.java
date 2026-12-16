@@ -6,10 +6,10 @@ import static io.github.alexeyev.morphingbird.core.SymbolIndex.*;
 import static io.github.alexeyev.morphingbird.core.SymbolIndex.Diagnostic.Kind.*;
 import static io.github.alexeyev.morphingbird.core.GrammarReport.Step;
 
-/** One graph per unambiguous compiler target. Created once per index snapshot. */
+/** One graph per compiler target. Shared files reuse parsed entries, never graph state. Created once per index snapshot. */
 final class LexcFlow {
-    private final Map<String, Unit> scopes = new LinkedHashMap<>();
-    private final Map<String, Unit> byFile = new HashMap<>();
+    private final Map<Target, Unit> scopes = new LinkedHashMap<>();
+    private final Map<String, List<Unit>> byFile = new HashMap<>();
 
     private static final class Node {
         final String name;
@@ -30,6 +30,8 @@ final class LexcFlow {
     }
 
     private static final class Unit {
+        final String name;
+        Unit(Target target) { this.name = target.name(); }
         final Map<String, Node> nodes = new LinkedHashMap<>();
         final Set<String> declared = new HashSet<>();
         String skip, flagSkip;
@@ -37,19 +39,20 @@ final class LexcFlow {
         Map<ContRef, Rejection> failures = Map.of();
     }
 
-    void file(String file, String scope, Set<String> flags, boolean unfinished) {
+    void file(String file, Target scope, Set<String> flags, boolean unfinished, boolean complete) {
         if (scope == null) return;
-        Unit u = scopes.computeIfAbsent(scope, k -> new Unit());
-        byFile.put(file, u);
+        Unit u = scopes.computeIfAbsent(scope, Unit::new);
+        byFile.computeIfAbsent(file, k -> new ArrayList<>()).add(u);
         u.declared.addAll(flags);
-        if (unfinished) u.skip = "Finish the incomplete lexc entry or header to enable path checks.";
+        if (!complete) u.skip = "Not all lexc inputs are indexed.";
+        else if (unfinished) u.skip = "Finish the incomplete lexc entry or header to enable path checks.";
     }
 
     void add(Loc owner, String name, List<ContRef> refs) {
-        var u = byFile.get(owner.file);
-        if (u == null) return;
-        if (u.nodes.putIfAbsent(name, new Node(name, owner, refs)) != null)
-            u.skip = "Multiple declarations of " + name + " prevent a unique path.";
+        for (var u : byFile.getOrDefault(owner.file, List.of())) {
+            if (u.nodes.putIfAbsent(name, new Node(name, owner, refs)) != null)
+                u.skip = "Multiple declarations of " + name + " prevent a unique path.";
+        }
     }
 
     void analyze(List<Diagnostic> out, Runnable cancel) {
@@ -58,6 +61,7 @@ final class LexcFlow {
             var root = u.nodes.get("Root");
             if (root == null) u.skip = "This source has no unambiguous Root.";
             if (u.skip != null) continue;
+            int first = out.size();
             connect(u, cancel);
             visit(root, cancel);
             // Existential reverse searches. An unresolved edge could still lead
@@ -77,6 +81,11 @@ final class LexcFlow {
             if (!u.declared.isEmpty()) {
                 isolateUnknownFlags(u, cancel);
                 checkFlags(u, root, out, cancel);
+            }
+            for (int i = first; i < out.size(); i++) {
+                var d = out.get(i);
+                if (byFile.get(d.loc.file).size() > 1)
+                    out.set(i, new Diagnostic(d.severity, d.message + " [" + u.name + "]", d.loc, d.kind, d.symbol));
             }
         }
     }
@@ -242,8 +251,18 @@ final class LexcFlow {
     }
 
     String coverage(String file) {
-        var u = byFile.get(file);
-        if (u == null) return "Path checks skipped. Ambiguous or incomplete build targets.";
+        var units = byFile.get(file);
+        if (units == null) return "Path checks skipped. Ambiguous or incomplete build targets.";
+        if (units.size() == 1) return coverage(units.getFirst());
+        var notes = new StringJoiner(" ");
+        for (var u : units) {
+            String note = coverage(u);
+            if (!note.isEmpty()) notes.add(u.name + " · " + note);
+        }
+        return notes.toString();
+    }
+
+    private static String coverage(Unit u) {
         if (u.skip != null) return u.skip;
         if (u.flagSkip != null) return u.flagSkip;
         if (u.partialFlags) return "Partial flag check. Unresolved or opaque paths were excluded.";
@@ -251,8 +270,26 @@ final class LexcFlow {
     }
 
     GrammarReport explain(String file, int offset, Runnable cancel) {
-        var u = byFile.get(file);
-        if (u == null) return GrammarReport.unavailable("This file has ambiguous or incomplete build targets.");
+        var units = byFile.get(file);
+        if (units == null) return GrammarReport.unavailable("This file has ambiguous or incomplete build targets.");
+        if (units.size() == 1) return explain(units.getFirst(), file, offset, cancel);
+        var steps = new ArrayList<Step>();
+        record Site(String file, int start) {}
+        var upstream = new LinkedHashMap<Site, Loc>();
+        for (var u : units) {
+            var report = explain(u, file, offset, cancel);
+            if (report.steps().isEmpty()) continue;
+            steps.add(new Step(u.name + " · " + report.title(), report.steps().getFirst().location()));
+            steps.addAll(report.steps());
+            for (var loc : report.upstream()) upstream.putIfAbsent(new Site(loc.file, loc.start), loc);
+        }
+        return new GrammarReport("Shared source · " + units.size() + " targets",
+                steps.isEmpty() ? "No path available at this position. " + coverage(file)
+                        : upstream.size() + " distinct upstream entries. " + coverage(file),
+                steps, List.copyOf(upstream.values()));
+    }
+
+    private static GrammarReport explain(Unit u, String file, int offset, Runnable cancel) {
         if (u.skip != null) return GrammarReport.unavailable(u.skip);
         int ticks = 0;
         for (var n : u.nodes.values()) {

@@ -215,45 +215,66 @@ public final class BuildGraphModel {
             "hfst-strings2fst", "hfst-fst2strings"
     };
 
-    /**
-     * Explicit lexc inputs of simple HFST recipes. Understand literal file
-     * arguments, $< and $^, and the same simple variables as the pipeline view.
-     * No shell, macros or build commands are executed.
-     */
+    // Only a plain concatenation preserves all inputs. A filter in the pipe
+    // can remove declarations, so do not infer a compiler unit through it.
+    private static final Pattern LEXC_RECIPE = Pattern.compile(
+            "[@+-]*(?:cat\\s+([^|;&<>]+?)\\s*\\|\\s*)?(?:[\\w./+-]+/)?hfst-lexc(?:\\s+([^|;&<>]*))?");
+
+    private static final Pattern DYNAMIC_INPUT = Pattern.compile("[$*?\\[\\]{}`\\\\]");
+
     public static List<Set<String>> lexcUnits(String makefile) {
-        String mk = makefile.replace("\\\n", " ");
+        return List.copyOf(lexcTargets(makefile).keySet());
+    }
+
+    /** Compiler inputs come from the recipe. A prerequisite alone need not be compiled. */
+    static Map<Set<String>, String> lexcTargets(String makefile) {
+        String mk = makefile.replace("\r\n", "\n").replace("\\\n", " ");
         var vars = collectVars(mk);
         vars.putIfAbsent("srcdir", ".");
-        var units = new ArrayList<Set<String>>();
-        var recipe = Pattern.compile("^(?:@|-)?.*?\\bhfst-lexc\\s+(.+)$");
-        String prerequisites = "";
+        var targets = new LinkedHashMap<Set<String>, String>();
+        String name = "", prerequisites = "";
         for (String line : mk.split("\\R")) {
             if (line.isBlank() || line.stripLeading().startsWith("#")) continue;
             if (!line.startsWith("\t") && !line.startsWith("    ")) {
-                var target = RULE.matcher(line);
-                prerequisites = target.matches() ? expandVars(target.group(2).split("#",2)[0].trim(),vars) : "";
+                var rule = RULE.matcher(line);
+                name = rule.matches() ? expandVars(rule.group(1).trim(), vars) : "";
+                prerequisites = name.isEmpty() ? "" : expandVars(rule.group(2).split("#",2)[0].trim(), vars);
                 continue;
             }
-            if (prerequisites.isEmpty() || !line.contains("hfst-lexc")) continue;
-            var cmd = recipe.matcher(line.strip().split("[|;#]",2)[0]);
+            if (name.isEmpty() || name.contains("$") || name.contains("%") || name.contains(" ")) continue;
+            String command = expandVars(line.strip().split("#",2)[0].strip(), vars);
+            if (!command.contains("hfst-lexc")) continue;
+            if (prerequisites.isEmpty() && (command.contains("$^") || command.contains("$<"))) continue;
+            command = command.replace("$^", prerequisites).replace("$<", prerequisites.split("\\s+",2)[0]);
+            var cmd = LEXC_RECIPE.matcher(command);
             if (!cmd.matches()) continue;
-            String args = expandVars(cmd.group(1),vars).replace("$^",prerequisites)
-                    .replace("$<",prerequisites.split("\\s+")[0]);
+            String cat = cmd.group(1), args = cmd.group(2);
             var members = new LinkedHashSet<String>();
-            boolean skipOutput = false;
-            for (String arg : args.split("\\s+")) {
-                if (skipOutput) { skipOutput = false; continue; }
-                if (arg.equals("-o") || arg.equals("--output")) { skipOutput = true; continue; }
-                if (arg.startsWith("-") || arg.equals("$@")) continue;
-                String file = arg.replace("\"","").replace("'","");
-                if (file.startsWith("./")) file = file.substring(2);
-                if (file.contains("$") || file.contains("*") || file.contains("../")
-                        || file.startsWith("/")) { members.clear(); break; }
-                if (file.endsWith(".lexc")) members.add(file);
-            }
-            if (!members.isEmpty()) units.add(Set.copyOf(members));
+            if (args != null && !inputs(args, members, true)) continue;
+            if (cat != null && (!members.isEmpty() || !inputs(cat, members, false))) continue;
+            // Two rules compiling the same sources share a single structural graph.
+            if (!members.isEmpty()) targets.merge(Set.copyOf(members), name,
+                    (a, b) -> a.equals(b) ? a : a + ", " + b);
         }
-        return units;
+        return targets;
+    }
+
+    // HFST accepts both --option=value and --option value.
+    private static final Set<String> LEXC_VALUE_OPTIONS = Set.of(
+            "-o", "--output", "-f", "--format", "-x", "--xerox-composition", "-X", "--xfst");
+
+    private static boolean inputs(String args, Set<String> members, boolean compiler) {
+        boolean optionValue = false;
+        for (String arg : args.split("\\s+")) {
+            if (optionValue) { optionValue = false; continue; }
+            if (compiler && LEXC_VALUE_OPTIONS.contains(arg)) { optionValue = true; continue; }
+            if (arg.equals("--") || compiler && arg.startsWith("-")) continue;
+            String file = normalizeArtifact(arg.replace("\"", "").replace("'", ""));
+            if (!file.endsWith(".lexc") || file.startsWith("/") || file.contains("../")
+                    || DYNAMIC_INPUT.matcher(file).find()) return false;
+            members.add(file);
+        }
+        return !optionValue;
     }
 
     private void parseMakefile(String mk) {
@@ -272,7 +293,7 @@ public final class BuildGraphModel {
 
             String target = normalizeArtifact(rawTarget);
             // Identify the recipe (the indented lines after the rule) to find a tool.
-            String tool = findToolForRule(mk, rm.end());
+            String tool = findToolForRule(mk, rm.end(), vars);
 
             // Only model rules that produce a build artifact (have an extension
             // we care about) and have at least one prereq.
@@ -326,7 +347,7 @@ public final class BuildGraphModel {
     }
 
     /** Looks at the indented recipe lines after a rule for a known tool name. */
-    private static String findToolForRule(String mk, int from) {
+    private static String findToolForRule(String mk, int from, Map<String, String> vars) {
         int lineStart = from;
         // Move to the next line.
         int nl = mk.indexOf('\n', from);
@@ -338,6 +359,7 @@ public final class BuildGraphModel {
             if (lineEnd < 0) lineEnd = mk.length();
             String line = mk.substring(lineStart, lineEnd);
             if (!line.startsWith("\t") && !line.startsWith("    ")) break; // recipe ended
+            line = expandVars(line, vars);
             for (String tool : TOOLS) {
                 if (line.contains(tool)) return tool;
             }

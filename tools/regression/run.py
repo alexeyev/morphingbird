@@ -102,7 +102,7 @@ def editor_tests(work, ide, kir, junit, log):
     for row in rows:
         print(row)
     print(f"{len(rows)} checks reached, {sum('CHECK FAIL ' in r for r in rows)} failed. Full JUnit output in {log}")
-    if len(rows) != 47:
+    if len(rows) != 51:
         print("Some checks could not run. Inspect the full log before attributing failures to the plugin.")
         return 2
     return rc

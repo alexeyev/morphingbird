@@ -167,6 +167,29 @@ public class MorphingbirdTest extends BasePlatformTestCase {
     public void testUdxWarning() throws Exception { checkAnnotation("sample.udx","ghost"); }
     public void testCg3Warning() throws Exception { checkAnnotation("sample.rlx","what"); }
 
+    public void testSharedSource() throws Exception {
+        use("shared");
+        var destinations = jump("root.lexc", "Slot ;", 1).stream()
+                .map(e -> e.getContainingFile().getName()).sorted().toList();
+        result("Shared reference offers both declarations",
+                destinations.equals(List.of("east.lexc", "west.lexc")), destinations);
+        var west = open("west.lexc");
+        var refs = myFixture.findUsages(west.findElementAt(west.getText().indexOf("Slot")))
+                .stream().map(u -> u.getFile().getName()).toList();
+        result("Shared reference appears in Find Usages", refs.equals(List.of("root.lexc")), refs);
+        rename(west, "Slot", "Unsafe");
+        result("Decline a rename that would split a shared reference", !west.getText().contains("Unsafe"), west.getText());
+        var doc = FileDocumentManager.getInstance().getDocument(west.getVirtualFile());
+        int pos = doc.getText().indexOf("Slot");
+        WriteCommandAction.runWriteCommandAction(getProject(), () -> doc.insertString(pos, "Missing"));
+        PsiDocumentManager.getInstance(getProject()).commitAllDocuments();
+        open("root.lexc");
+        var errors = myFixture.doHighlighting().stream().map(h -> h.getDescription())
+                .filter(s -> s != null && s.contains("Unresolved continuation")).toList();
+        result("Unsaved target error identifies only the broken build",
+                errors.size() == 1 && errors.getFirst().contains("west.hfst"), errors);
+    }
+
     public void testCompiledTogether() throws Exception {
         use("targets");
         var base = open("a.lexc");

@@ -2,7 +2,13 @@
 
 Built locally on Linux x86-64 with Java 21 and the IntelliJ IDEA Community 2024.3 SDK. The archive is unsigned. All IDE checks load the packaged plugin into disposable headless projects.
 
-## Correctness
+## Shared sources
+
+All 67 core tests passed with HFST 3.16.2 available. The installed plugin passed 51 checks in 43 headless tests on IDEA Community 2024.3. They include navigation to alternative declarations, Find Usages, refusal of a partial rename and detection of an unsaved edit affecting one target. Repeating the core checks across the 216 pinned project snapshots produced identical diagnostics and pipeline results.
+
+## Earlier 0.3.0 verification
+
+The following checks through **Contributor workflows** cover the build before shared-source support.
 
 | Check | Result |
 | --- | --- |
@@ -35,7 +41,7 @@ The model search completed on 96 top-level lexc files. Of those, 87 returned at 
 
 ## Previous 0.3.0 measurements
 
-The remaining corpus, fault injection and timing results refer to the earlier build at commit `963f106`. The current archive was checked separately above.
+The remaining corpus, fault injection and timing results refer to the earlier build at commit `963f106`. The shared-source checks are listed above.
 
 ### Apertium regression run
 
@@ -75,4 +81,4 @@ The first stage includes the TWOL checks. The validation stage includes graph tr
 
 SHA-256 of `morphingbird-0.3.0.zip`
 
-    936966496c769a4f5107dc5307bac6e059126702a3354ba55249f7d31e523133
+    e727f1cfb3467211cae94c714eaea92f9df99c6d63cb9bfc0da9577b22d65911

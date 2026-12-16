@@ -93,7 +93,9 @@ The non-modal dialog holds the baseline until it closes. It reads compiled files
 
 Use **Rename Apertium Lexicon** on a declaration or continuation. The action checks the current document snapshot, exact ranges, guarded regions and file writability before the first change. It declines reserved names, collisions, unresolved ownership and ambiguous shared fragments. It does not rename the entry point `Root` or matching stem text. Tag insertion uses the current declaration block and preserves inline comments.
 
-The index groups sources by content root and the nearest Apertium module marker. It recognizes direct `hfst-lexc` Makefile recipes with literal input lists, simple variable substitutions and the common automatic variables `$<` and `$^`. It reads Makefiles as text. Complex recipes, generated inputs and shell expansion can obscure ownership. Otherwise each file declaring `Root` is treated as an independent transducer. Unambiguous fragments can join a single root. When there are multiple roots, local definitions take precedence and unresolved links are left for review.
+The index groups sources by content root and the nearest Apertium module marker. It reads Makefiles without running them. It recognizes direct `hfst-lexc` calls and plain concatenation such as `cat $(SOURCES) | $(LEXC) -o $@`, with literal file lists, simple variables, `$<` and `$^`. Filters, generated inputs and shell expansion can obscure which files are compiled together.
+
+A shared continuation needs exactly one declaration in each build that uses it. **Go to Declaration** offers the distinct destinations and **Explain Grammar** shows each path separately. Rename requires a single common destination. When the build is unknown, each file declaring `Root` is treated as an independent transducer. Unambiguous fragments can join a single root. When there are multiple roots, local definitions take precedence and unresolved links are left for review.
 
 ## What it does
 

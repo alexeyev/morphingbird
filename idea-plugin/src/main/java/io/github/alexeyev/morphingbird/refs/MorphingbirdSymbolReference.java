@@ -33,7 +33,7 @@ public final class MorphingbirdSymbolReference extends PsiReferenceBase<PsiEleme
         String path = source.getPath();
         var locs = new ArrayList<SymbolIndex.Loc>();
         switch (kind) {
-            case CONTINUATION -> locs.add(index.lexiconDefinition(key, path));
+            case CONTINUATION -> locs.addAll(index.lexiconDefinitions(key, path));
             case TAG -> locs.addAll(index.tagDeclarations(key));
             case ARCHIPHONEME -> {
                 boolean twol = path.endsWith(".twol") || path.endsWith(".twoc") || path.endsWith(".twolc");
