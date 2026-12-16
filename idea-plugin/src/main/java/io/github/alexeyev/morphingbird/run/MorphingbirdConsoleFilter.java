@@ -23,7 +23,7 @@ public final class MorphingbirdConsoleFilter implements Filter {
 
     // path : line ( : col )?   — path is non-greedy up to the first ':line'
     private static final Pattern LOC = Pattern.compile(
-            "([^\\s:]+\\.(?:lexc|lexd|twol|twoc|rlx|dix|lsx|metadix|udx|spellrelax)):(\\d+)(?::(\\d+))?");
+            "([^\\s:]+\\.(?:lexc|lexd|twol|twoc|twolc|rlx|dix|lsx|metadix|udx|spellrelax)):(\\d+)(?::(\\d+))?");
 
     private final Project project;
 

@@ -27,7 +27,7 @@ import java.util.concurrent.ConcurrentHashMap;
 @Service(Service.Level.PROJECT)
 public final class MorphingbirdIndexService implements Disposable {
     private static final Logger LOG = Logger.getInstance(MorphingbirdIndexService.class);
-    private static final Set<String> TYPES = Set.of("lexc", "twol", "twoc", "rlx",
+    private static final Set<String> TYPES = Set.of("lexc", "twol", "twoc", "twolc", "rlx",
             "dix", "lsx", "metadix", "lexd", "udx");
     private final Project project;
     private final Map<VirtualFile, Part> parts = new ConcurrentHashMap<>();
@@ -98,13 +98,18 @@ public final class MorphingbirdIndexService implements Disposable {
     private Part read(VirtualFile file) {
         var documents = FileDocumentManager.getInstance();
         var doc = documents.getCachedDocument(file);
+        // A read-only preview is a prefix. Index the complete VFS text, never
+        // the prefix. No full PSI tree or change to IDE size limits is needed.
+        if (doc != null && documents.isPartialPreviewOfALargeFile(doc)) {
+            if (documents.isDocumentUnsaved(doc)) return null;
+            doc = null;
+        }
         long stamp = doc == null ? file.getModificationStamp() : doc.getModificationStamp();
         String id = file.getPath();
         var cached = parts.get(file);
         if (cached != null && cached.stamp == stamp && cached.path.equals(id)) return cached;
         String text;
         try {
-            if (doc != null && documents.isPartialPreviewOfALargeFile(doc)) return null;
             // VfsUtilCore decodes the file with the platform charset and normalizes CRLF.
             text = doc == null ? VfsUtilCore.loadText(file) : doc.getImmutableCharSequence().toString();
         } catch (IOException e) {
@@ -114,12 +119,12 @@ public final class MorphingbirdIndexService implements Disposable {
         var index = new SymbolIndex();
         if (buildFile(file)) index.addMakefile(file.getParent().getPath(), text);
         else switch (Objects.toString(file.getExtension(), "")) {
-            case "lexc" -> index.addLexc(id, LexcParser.parse(text));
-            case "twol", "twoc" -> index.addTwol(id, TwolModel.parse(text));
-            case "rlx" -> index.addCg3(id, Cg3Model.parse(text));
+            case "lexc" -> index.addLexc(id, LexcParser.parse(text, ProgressManager::checkCanceled));
+            case "twol", "twoc", "twolc" -> index.addTwol(id, TwolModel.parse(text, ProgressManager::checkCanceled));
+            case "rlx" -> index.addCg3(id, Cg3Model.parse(text, ProgressManager::checkCanceled));
             case "lexd" -> index.addLexd(id, LexdModel.parse(text));
             case "udx" -> index.addUdx(id, UdxModel.parse(text));
-            case "dix", "lsx", "metadix" -> index.addDix(id, DixModel.parse(text));
+            case "dix", "lsx", "metadix" -> index.addDix(id, DixModel.parse(text, ProgressManager::checkCanceled));
         }
         var result = new Part(id, stamp, index);
         parts.put(file, result);

@@ -1,0 +1,1 @@
+^cats/cat<n><pl>$

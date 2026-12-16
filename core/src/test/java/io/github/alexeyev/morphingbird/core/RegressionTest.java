@@ -32,7 +32,11 @@ class RegressionTest {
         fragment.addLexc("other.lexc", LexcParser.parse(
                 "LEXICON Part\nX ;\nLEXICON X\nY ;\nLEXICON Y\nX ;\nLEXICON A\nB ;\nLEXICON B\nA ;\n"));
         var idx = SymbolIndex.join(List.of(main, fragment));
-        assertEquals(List.of("A","B"),idx.validate().stream().map(d->d.symbol).toList());
+        assertEquals(List.of("A","B"),idx.validate().stream()
+                .filter(d -> d.kind == SymbolIndex.Diagnostic.Kind.UNREACHABLE_LEXICON).map(d->d.symbol).toList());
+        assertEquals(List.of("Root","Part","X","Y"),idx.validate().stream()
+                .filter(d -> d.kind == SymbolIndex.Diagnostic.Kind.DEAD_END).map(d->d.symbol).toList());
+        assertEquals(6, idx.validate().size());
         assertEquals(2, idx.lexiconRenameSites("Part","main.lexc").size());
     }
 

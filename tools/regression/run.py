@@ -96,13 +96,13 @@ def editor_tests(work, ide, kir, junit, log):
                f"-Didea.log.path={work / 'log'}", *options, "-cp", path,
                "org.junit.runner.JUnitCore", "MorphingbirdTest"]
     with log.open("w") as stream:
-        rc = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, cwd=work, timeout=180).returncode
+        rc = subprocess.run(command, stdout=stream, stderr=subprocess.STDOUT, cwd=work, timeout=360).returncode
     text = log.read_text(errors="replace")
     rows = re.findall(r"CHECK (?:PASS|FAIL) [^\n]+", text)
     for row in rows:
         print(row)
     print(f"{len(rows)} checks reached, {sum('CHECK FAIL ' in r for r in rows)} failed. Full JUnit output in {log}")
-    if len(rows) != 32:
+    if len(rows) != 47:
         print("Some checks could not run. Inspect the full log before attributing failures to the plugin.")
         return 2
     return rc

@@ -76,6 +76,26 @@ public final class CoreRegressionTest {
         eq("validation errors (must be zero on valid project)", 0L, errors);
         le("validation warnings bounded", diags.size(), 20);
 
+        // A real suffix has thousands of callers. Check a specific dependent
+        // stem, then redirect it to a deliberate dead end in a private copy.
+        int book = lexc.indexOf("китеп:китеп N-INFL ;");
+        int dative = lexc.indexOf("%<dat%>:%>%{G%}%{A%}", lexc.indexOf("LEXICON CASES-DEFAULT"));
+        ge("book entry", 0, book);
+        ge("dative entry", 0, dative);
+        var report = idx.explain(DIR + "l", dative, () -> {});
+        eq("book can reach dative", true, report.upstream().stream().anyMatch(l -> l.start == book));
+        String broken = lexc.replace("китеп:китеп N-INFL ;", "китеп:китеп Trap ;")
+                + "\nLEXICON Trap\nTrap ;\n";
+        var changed = new SymbolIndex();
+        changed.addLexc("changed", LexcParser.parse(broken));
+        eq("book can no longer reach dative", false,
+                changed.explain("changed", dative, () -> {}).upstream().stream().anyMatch(l -> l.start == book));
+        eq("dead end shown on the affected stem", true,
+                changed.explain("changed", book, () -> {}).title().contains("Dead end"));
+        eq("only the trap is a dead end", List.of("Trap"), changed.validate().stream()
+                .filter(d -> d.kind == SymbolIndex.Diagnostic.Kind.DEAD_END).map(d -> d.symbol).toList());
+        System.out.println("Dative upstream entries before redirect: " + report.upstream().size());
+
         if (failures == 0) {
             System.out.println("ALL CORE REGRESSION ASSERTIONS PASSED ("
                     + "lexicons=" + lm.lexicons.size()

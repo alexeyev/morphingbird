@@ -2,8 +2,6 @@ package io.github.alexeyev.morphingbird.core;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.regex.Matcher;
-import java.util.regex.Pattern;
 
 /**
  * A lenient extractor for lttoolbox dictionary XML ({@code .dix} / {@code .lsx}
@@ -18,10 +16,7 @@ import java.util.regex.Pattern;
  *       <b>{@code <par n="..">}</b> uses — lttoolbox-internal cross-references.</li>
  * </ul>
  *
- * <p>We use regex rather than a DOM parse on purpose: it is offset-accurate (we
- * need exact source ranges for navigation), resilient to partial/being-edited
- * files, and avoids pulling a parser into the IntelliJ-free core. The patterns
- * are anchored to the lttoolbox schema's attribute forms.</p>
+ * <p>The scanner preserves source offsets and tolerates unfinished tags.</p>
  */
 public final class DixModel {
 
@@ -50,38 +45,80 @@ public final class DixModel {
     public final List<Def> pardefs = new ArrayList<>(); // paradigm definitions
     public final List<Ref> parUses = new ArrayList<>(); // paradigm uses (<par n="..">)
 
-    // Match an attribute value and report the value's offsets. We match the
-    // element name then the n="..." attribute. Group 1 is the value.
-    private static final Pattern SDEF =
-            Pattern.compile("<sdef\\b[^>]*?\\bn=\"([^\"]*)\"");
-    private static final Pattern S_USE =
-            Pattern.compile("<s\\b[^>]*?\\bn=\"([^\"]*)\"");
-    private static final Pattern PARDEF =
-            Pattern.compile("<pardef\\b[^>]*?\\bn=\"([^\"]*)\"");
-    private static final Pattern PAR_USE =
-            Pattern.compile("<par\\b[^>]*?\\bn=\"([^\"]*)\"");
 
-    public static DixModel parse(String src) {
-        DixModel m = new DixModel();
-        collectDefs(SDEF, src, m.sdefs);
-        collectRefs(S_USE, src, m.sUses);
-        collectDefs(PARDEF, src, m.pardefs);
-        collectRefs(PAR_USE, src, m.parUses);
+    public static DixModel parse(String src) { return parse(src, () -> {}); }
+
+    /** One forward scan. Never resolve an entity or open a referenced resource. */
+    public static DixModel parse(String src, Runnable cancel) {
+        var m = new DixModel();
+        int count = 0;
+        for (int i = 0, n = src.length(); (i = src.indexOf('<', i)) >= 0;) {
+            if ((count++ & 1023) == 0) cancel.run();
+            if (src.startsWith("<!--", i)) { i = after(src, i + 4, "-->"); continue; }
+            if (src.startsWith("<![CDATA[", i)) { i = after(src, i + 9, "]]>"); continue; }
+            if (src.startsWith("<?", i)) { i = after(src, i + 2, "?>"); continue; }
+            if (src.startsWith("<!", i)) { i = skipDeclaration(src, i + 2); continue; }
+            int start = ++i;
+            if (i == n || (src.charAt(i) != 's' && src.charAt(i) != 'p')) continue;
+            while (i < n && nameChar(src.charAt(i))) i++;
+            if (i == n || !Character.isWhitespace(src.charAt(i))) continue;
+            String tag = src.substring(start, i);
+            if (!tag.equals("s") && !tag.equals("sdef") && !tag.equals("par") && !tag.equals("pardef")) continue;
+            while (i < n) {
+                i = spaces(src, i);
+                if (i >= n || !nameChar(src.charAt(i))) break;
+                int attr = i;
+                while (i < n && nameChar(src.charAt(i))) i++;
+                boolean wanted = i == attr + 1 && src.charAt(attr) == 'n';
+                i = spaces(src, i);
+                if (i == n || src.charAt(i) != '=') break;
+                i = spaces(src, i + 1);
+                if (i >= n || (src.charAt(i) != '"' && src.charAt(i) != '\'')) break;
+                char quote = src.charAt(i++);
+                int offset = i;
+                while (i < n && src.charAt(i) != quote && src.charAt(i) != '<') i++;
+                if (i == n || src.charAt(i) != quote) break;
+                if (wanted && offset < i) {
+                    String value = src.substring(offset, i);
+                    switch (tag) {
+                        case "s" -> m.sUses.add(new Ref(value, offset, i));
+                        case "sdef" -> m.sdefs.add(new Def(value, offset, i));
+                        case "par" -> m.parUses.add(new Ref(value, offset, i));
+                        case "pardef" -> m.pardefs.add(new Def(value, offset, i));
+                    }
+                    break;
+                }
+                i++;
+            }
+        }
         return m;
     }
 
-    private static void collectDefs(Pattern p, String src, List<Def> out) {
-        Matcher mt = p.matcher(src);
-        while (mt.find()) {
-            out.add(new Def(mt.group(1), mt.start(1), mt.end(1)));
-        }
+    private static int spaces(String text, int i) {
+        while (i < text.length() && Character.isWhitespace(text.charAt(i))) i++;
+        return i;
     }
 
-    private static void collectRefs(Pattern p, String src, List<Ref> out) {
-        Matcher mt = p.matcher(src);
-        while (mt.find()) {
-            out.add(new Ref(mt.group(1), mt.start(1), mt.end(1)));
+    private static boolean nameChar(char c) {
+        return Character.isLetterOrDigit(c) || c == '-' || c == '_' || c == '.' || c == ':';
+    }
+
+    private static int after(String s, int i, String delimiter) {
+        int end = s.indexOf(delimiter, i);
+        return end < 0 ? s.length() : end + delimiter.length();
+    }
+
+    private static int skipDeclaration(String s, int i) {
+        int depth = 0;
+        while (i < s.length()) {
+            char c = s.charAt(i++);
+            if (c == '"' || c == '\'') i = after(s, i, String.valueOf(c));
+            else if (c == '<' && s.startsWith("!--", i)) i = after(s, i + 3, "-->");
+            else if (c == '[') depth++;
+            else if (c == ']' && depth > 0) depth--;
+            else if (c == '>' && depth == 0) break;
         }
+        return i;
     }
 
     /** Canonical tag form for a lttoolbox symbol name, e.g. {@code np} -> {@code <np>}. */

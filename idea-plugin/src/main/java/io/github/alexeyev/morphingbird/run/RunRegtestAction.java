@@ -13,7 +13,10 @@ import com.intellij.openapi.actionSystem.ActionUpdateThread;
 import com.intellij.openapi.actionSystem.AnAction;
 import com.intellij.openapi.actionSystem.AnActionEvent;
 import com.intellij.openapi.project.Project;
-import com.intellij.openapi.roots.ProjectFileIndex;
+import com.intellij.openapi.actionSystem.CommonDataKeys;
+import com.intellij.openapi.application.ReadAction;
+import com.intellij.openapi.progress.ProgressManager;
+import com.intellij.execution.ui.ConsoleViewContentType;
 import com.intellij.openapi.ui.Messages;
 import com.intellij.openapi.vfs.VirtualFile;
 import org.jetbrains.annotations.NotNull;
@@ -46,21 +49,31 @@ public final class RunRegtestAction extends AnAction {
     public void update(@NotNull AnActionEvent e) {
         // Only enable when a tests.json is present in the project.
         Project project = e.getProject();
-        e.getPresentation().setEnabledAndVisible(project != null && findModuleDir(project) != null);
+        e.getPresentation().setEnabledAndVisible(project != null && moduleFor(project, e) != null);
     }
 
     @Override
     public void actionPerformed(@NotNull AnActionEvent e) {
         Project project = e.getProject();
         if (project == null) return;
-        VirtualFile moduleDir = findModuleDir(project);
+        VirtualFile moduleDir = moduleFor(project, e);
         if (moduleDir == null) {
             Messages.showInfoMessage(project,
-                    "No modes.xml / test/tests.json found, so there is no Apertium "
-                            + "regression test suite to run.", "Morphingbird");
+                    "Open a file in one Apertium module with a test/tests.json file.", "Morphingbird");
             return;
         }
 
+        var status = new java.util.concurrent.atomic.AtomicReference<BuildStatus.Report>();
+        boolean complete = ProgressManager.getInstance().runProcessWithProgressSynchronously(() -> {
+            status.set(ReadAction.nonBlocking(() -> BuildStatus.regression(moduleDir))
+                    .expireWith(project).executeSynchronously());
+        }, "Checking Apertium inputs", true, project);
+        if (!complete || status.get() == null) return;
+        String warning = status.get().warning();
+        String notice = warning + status.get().expectations();
+        if (!notice.isEmpty() && Messages.showYesNoDialog(project,
+                notice + "Continue with these files?",
+                "Apertium Regression Tests", "Run Anyway", "Cancel", Messages.getWarningIcon()) != Messages.YES) return;
         GeneralCommandLine cmd = new GeneralCommandLine("apertium-regtest", "test");
         cmd.setWorkDirectory(moduleDir.getPath());
         cmd.setCharset(StandardCharsets.UTF_8);
@@ -70,46 +83,31 @@ public final class RunRegtestAction extends AnAction {
                 .filters(new MorphingbirdConsoleFilter(project))
                 .getConsole();
 
+        if (!notice.isEmpty()) console.print(notice, ConsoleViewContentType.ERROR_OUTPUT);
         final ProcessHandler handler;
         try {
             handler = new OSProcessHandler(cmd);
         } catch (com.intellij.execution.ExecutionException ex) {
+            com.intellij.openapi.util.Disposer.dispose(console);
             Messages.showErrorDialog(project,
                     "Couldn't launch apertium-regtest. Is it on your PATH?\n\n"
                             + ex.getMessage(), "Morphingbird");
             return;
         }
-        ProcessTerminatedListener.attach(handler, project, "\nRegression tests finished with exit code $EXIT_CODE$\n");
+        ProcessTerminatedListener.attach(handler, project, "\nRegression tests finished with exit code $EXIT_CODE$\n" + notice);
         console.attachToProcess(handler);
 
         showConsole(project, console, handler);
         handler.startNotify();
     }
 
-    /** Finds the directory that contains modes.xml (and usually test/tests.json). */
+    private static VirtualFile moduleFor(Project project, AnActionEvent event) {
+        var file = event.getData(CommonDataKeys.VIRTUAL_FILE);
+        return file == null ? findModuleDir(project) : ModuleFiles.resolve(project, file, true);
+    }
+
     private static VirtualFile findModuleDir(Project project) {
-        ProjectFileIndex index = ProjectFileIndex.getInstance(project);
-        final VirtualFile[] found = {null};
-        index.iterateContent(vf -> {
-            if (!vf.isDirectory() && vf.getName().equals("tests.json")) {
-                VirtualFile parent = vf.getParent();        // the test/ dir
-                if (parent != null && parent.getParent() != null) {
-                    found[0] = parent.getParent();          // the module root
-                    return false;
-                }
-            }
-            return true;
-        });
-        if (found[0] != null) return found[0];
-        // Fall back to a modes.xml location.
-        index.iterateContent(vf -> {
-            if (!vf.isDirectory() && vf.getName().equals("modes.xml")) {
-                found[0] = vf.getParent();
-                return false;
-            }
-            return true;
-        });
-        return found[0];
+        return ModuleFiles.resolve(project, null, true);
     }
 
     private static void showConsole(Project project, ConsoleView console,

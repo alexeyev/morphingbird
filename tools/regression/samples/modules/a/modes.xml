@@ -1,0 +1,1 @@
+<modes><mode name="a-morph"><pipeline><program name="hfst-proc -w"><file name="a.hfst"/></program></pipeline></mode></modes>

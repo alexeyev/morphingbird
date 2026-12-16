@@ -27,11 +27,13 @@ import java.util.List;
  */
 public final class LexcScanner {
 
-    private final String src;
+    private final CharSequence src;
     private final int len;
     private int pos;
 
-    public LexcScanner(String source) {
+    public LexcScanner(String source) { this((CharSequence)source); }
+
+    public LexcScanner(CharSequence source) {
         this.src = source;
         this.len = source.length();
         this.pos = 0;
@@ -110,7 +112,7 @@ public final class LexcScanner {
                 break;
             }
         }
-        return tok(LexcToken.Kind.WHITESPACE, s, pos, src.substring(s, pos));
+        return tok(LexcToken.Kind.WHITESPACE, s, pos, src.subSequence(s, pos).toString());
     }
 
     /** A {@code "..."} quoted string (weight annotations etc.); lenient on EOL. */
@@ -130,7 +132,7 @@ public final class LexcScanner {
             if (c == '\n' || c == '\r') break;  // never span a line
             pos++;
         }
-        return tok(LexcToken.Kind.STRING, s, pos, src.substring(s, pos));
+        return tok(LexcToken.Kind.STRING, s, pos, src.subSequence(s, pos).toString());
     }
 
     /** A {@code !} comment runs to end of line (the {@code !} is unescaped here). */
@@ -139,7 +141,7 @@ public final class LexcScanner {
         while (pos < len && peek() != '\n' && peek() != '\r') {
             pos++;
         }
-        return tok(LexcToken.Kind.COMMENT, s, pos, src.substring(s, pos));
+        return tok(LexcToken.Kind.COMMENT, s, pos, src.subSequence(s, pos).toString());
     }
 
     /**
@@ -174,8 +176,10 @@ public final class LexcScanner {
                 }
                 canon.append(n);
                 pos += 2;
-            } else if (c == '\n' || c == '\r') {
-                break;                 // never let a symbol span a line
+            } else if (isInlineWs(c) || c == '\n' || c == '\r' || c == ':' || c == ';' || c == '!') {
+                // Recover at an unescaped delimiter. A damaged tag must not
+                // consume the continuation, the next entry or an inline comment.
+                break;
             } else {
                 // An *unescaped* close also terminates (defensive; lexc usually
                 // escapes it, but real files vary).
@@ -190,7 +194,7 @@ public final class LexcScanner {
             }
         }
 
-        String raw = src.substring(s, pos);
+        String raw = src.subSequence(s, pos).toString();
         LexcToken.Kind kind = open == '<'
                 ? LexcToken.Kind.TAG
                 : LexcToken.Kind.ARCHIPHONEME;
@@ -240,7 +244,7 @@ public final class LexcScanner {
             pos++;
             return tok(LexcToken.Kind.OTHER, s, pos, String.valueOf(c));
         }
-        String raw = src.substring(s, pos);
+        String raw = src.subSequence(s, pos).toString();
         // Keyword recognition (exact, case-sensitive — lexc keywords are fixed).
         LexcToken.Kind kind;
         switch (raw) {
@@ -260,7 +264,11 @@ public final class LexcScanner {
 
     /** A word may start with any letter/digit/underscore or escaped char. */
     private static boolean isWordStart(char c) {
-        return Character.isLetterOrDigit(c) || c == '_' || c == '@' || c == '#'
+        return Character.isLetterOrDigit(c) || Character.isHighSurrogate(c)
+                || Character.getType(c) == Character.NON_SPACING_MARK
+                || Character.getType(c) == Character.COMBINING_SPACING_MARK
+                || Character.getType(c) == Character.ENCLOSING_MARK
+                || c == '_' || c == '@' || c == '#'
                 || c == '-' || c == '+' || c == '<' || c == '{';
         // Note: a bare '<' or '{' (unescaped) can begin an inline symbol inside
         // a form; we still absorb it into the WORD and let the parser inspect.

@@ -17,7 +17,7 @@
         (continuation classes, tags, archiphonemes, lexd patterns/lexicons),
         Go to Symbol, hover documentation with an Apertium tagset glossary,
         index-driven completion, two-tier validation (instant compiler-free
-        cross-file checks plus a background pass that runs the real HFST /
+        cross-file checks plus an optional background pass that runs the real HFST /
         lttoolbox / CG3 compilers), a quick-fix to declare an undeclared tag,
         an "Apertium mode" run configuration with a modes.xml-driven picker and
         clickable compiler errors, a "Show Build Pipeline" view (a Mermaid
@@ -29,6 +29,12 @@
     ]]></description>
 
     <change-notes><![CDATA[
+        <b>0.3.0</b> — Local lexc reachability, dead ends, flag checks and TWOL conflicts.
+        Explain Grammar shows clickable paths and concrete TWOL overlap examples.
+        Grammar Diagnostics groups repeated findings, lists all locations and reports analysis limits.
+        Includes large-file support and more accurate CG3 and dictionary navigation.
+        Find a model for a missing stem, navigate from test inputs to entries, and see direction filters in source traces.
+        The module pipeline includes command tests. Regression runs warn about stale binaries and missing expectations.<br/>
         <b>0.2.0</b> — Safer, scoped rename and tag insertion, cross-format usage search,
         TWOL rule navigation, CG3 and UDX diagnostics, incremental indexing, compiler error handling,
         and an HFST lookup dialog with pinned comparisons and source traces.
@@ -78,6 +84,9 @@
             language="MorphingbirdLexc"
             implementationClass="io.github.alexeyev.morphingbird.lexc.LexcCompletionContributor"/>
         <annotator
+            language="TEXT"
+            implementationClass="io.github.alexeyev.morphingbird.validation.MorphingbirdValidationAnnotator"/>
+        <annotator
             language="MorphingbirdLexc"
             implementationClass="io.github.alexeyev.morphingbird.validation.MorphingbirdValidationAnnotator"/>
         <annotator
@@ -102,7 +111,7 @@
             implementationClass="io.github.alexeyev.morphingbird.twol.TwolFileType"
             fieldName="INSTANCE"
             language="MorphingbirdTwol"
-            extensions="twol;twoc"/>
+            extensions="twol;twoc;twolc"/>
         <lang.parserDefinition
             language="MorphingbirdTwol"
             implementationClass="io.github.alexeyev.morphingbird.twol.TwolParserDefinition"/>
@@ -249,10 +258,31 @@
     </extensions>
 
     <actions>
+        <action id="Morphingbird.GrammarDiagnostics"
+                class="io.github.alexeyev.morphingbird.validation.GrammarDiagnosticsAction"
+                text="Morphingbird — Grammar Diagnostics"
+                description="Browse grouped findings, all source locations and analysis limits">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+            <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+        </action>
+        <action id="Morphingbird.ExplainGrammar"
+                class="io.github.alexeyev.morphingbird.validation.ExplainGrammarAction"
+                text="Morphingbird — Explain Grammar"
+                description="Show lexc paths, dependencies and flag conflicts or inspect a TWOL warning">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+            <add-to-group group-id="EditorPopupMenu" anchor="last"/>
+        </action>
+        <action id="Morphingbird.CompilerChecks"
+                class="io.github.alexeyev.morphingbird.validation.CompilerChecksAction"
+                text="Morphingbird — Background Compiler Checks"
+                description="Run locally installed HFST and CG3 compilers on editor changes in this project">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
         <action id="Morphingbird.Lookup"
                 class="io.github.alexeyev.morphingbird.run.MorphologyLookupAction"
                 text="Morphingbird — Analyze and Compare..."
-                description="Analyze and generate forms with HFST, compare pinned outputs and trace a reading">
+                description="Find model entries, analyze or generate forms with HFST, and trace a reading">
             <add-to-group group-id="ToolsMenu" anchor="last"/>
         </action>
         <action id="Morphingbird.RenameLexicon"
